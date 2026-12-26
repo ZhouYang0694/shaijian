@@ -1,0 +1,274 @@
+import AppKit
+import SwiftUI
+import Carbon
+import FoundationModels
+
+/// Native smoke test using a fresh store and preferences. Sends events only to test windows.
+@main struct Check {
+    @MainActor static func pause(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds))
+    }
+
+    @MainActor static func dumpView(_ view: NSView, _ name: String) throws {
+        guard let base = ProcessInfo.processInfo.environment["SHAIJIAN_PREVIEW_DIR"],
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: base).appendingPathComponent(name + ".png"))
+    }
+
+    @MainActor static func main() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ShaiJianTest-\(UUID().uuidString)")
+        let url = directory.appendingPathComponent("test.sqlite3")
+        let name = "test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+        guard NSScreen.main != nil else {
+            print("A Mac desktop session is required for this smoke test.")
+            exit(2)
+        }
+        let delegate = AppDelegate(defaults: defaults)
+        try delegate.start(url: url, enableShortcuts: false)
+        let line = delegate.line
+        let store = delegate.store!
+        print("Screen available, model", SystemLanguageModel.default.availability)
+        let appearance = line.appearance
+        print("Typography", appearance.family, appearance.noteFont.fontName, appearance.pointSize)
+        precondition(appearance.pointSize == 13 && line.size == .compact)
+        precondition(Layout.cardWidth == 144 && Layout.cardHeight == 100)
+        if NSFontManager.shared.availableFontFamilies.contains(NoteAppearance.wenkai) {
+            precondition(appearance.noteFont.familyName == NoteAppearance.wenkai)
+        }
+        let originalFamily = appearance.family
+        delegate.openSettings()
+        pause(0.65)
+        precondition(delegate.settings?.isVisible == true)
+        try dumpView(delegate.settings!.contentView!, "settings")
+        appearance.select(family: "")
+        appearance.setPointSize(18)
+        delegate.changeSize(.large)
+        pause(0.1)
+        precondition(line.size == .large && appearance.pointSize == 18 && delegate.panel.frame.height == Layout.panelHeight)
+        delegate.changeSize(.compact)
+        let saved = NoteAppearance(defaults: defaults)
+        precondition(saved.family.isEmpty && saved.noteFont.pointSize == 18)
+        appearance.select(family: "Nonexistent-Font-For-Test")
+        precondition(appearance.family.isEmpty)
+        appearance.select(family: originalFamily)
+        appearance.setPointSize(13)
+        delegate.settings?.close()
+        let panel = delegate.panel!
+        delegate.toggle()
+        pause(0.63)
+        print("Empty", panel.frame.size, "controls", line.controlRects)
+        precondition(line.revealed && panel.isVisible && line.memos.isEmpty)
+        try dumpView(panel.contentView!, "blank")
+        delegate.openEditor()
+        pause(0.35)
+        let field = delegate.editor.state!.field!
+        let composer = delegate.editor.panel!
+        print("Composer key",composer.isKeyWindow,"responder",composer.firstResponder === field)
+        precondition(composer.firstResponder === field)
+        try dumpView(composer.contentView!, "editor")
+        func key(_ code: Int, flags: NSEvent.ModifierFlags = [], panel: NSWindow) {
+            let e = NSEvent.keyEvent(with:.keyDown, location:.zero, modifierFlags: flags,
+                                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:panel.windowNumber,
+                                    context:nil,characters:code == kVK_Escape ? "\u{1b}" : "\r",
+                                    charactersIgnoringModifiers:"\r",isARepeat:false,keyCode: UInt16(code))!
+            panel.sendEvent(e)
+            pause(0.08)
+        }
+        key(kVK_Return,panel:composer)
+        precondition(delegate.history.notes.isEmpty && delegate.editor.panel != nil)
+        field.setMarkedText("拼音", selectedRange: NSRange(location: 2, length: 0),
+                            replacementRange: NSRange(location:NSNotFound,length:0))
+        precondition(field.hasMarkedText())
+        appearance.setPointSize(16)
+        pause(0.1)
+        precondition(field.hasMarkedText() && field.string == "拼音", "Font change interrupted marked text")
+        key(kVK_Return,panel:composer)
+        precondition(delegate.history.notes.isEmpty && delegate.editor.panel === composer)
+        field.unmarkText()
+        pause(0.10)
+        precondition(field.typingAttributes[.font] as? NSFont == appearance.readingFont)
+        // A synthetic marked range has no real IME candidate list. After
+        // unmarking, check ordinary draft preservation separately.
+        field.string = "未提交草稿"
+        field.didChangeText()
+        let committed = field.string
+        appearance.setPointSize(13)
+        pause(0.1)
+        precondition(field.string == committed && field.model?.text == committed, "After size change: \(field.string.debugDescription)")
+        print("PASS appearance preview, persistence, fallback and IME-safe changes")
+        field.string = ""
+        field.didChangeText()
+        field.insertText("把周日的天空调成一组色卡", replacementRange: NSRange(location:NSNotFound,length:0))
+        key(kVK_Return,flags:[.shift],panel:composer)
+        field.insertText("#灵感",replacementRange:NSRange(location:NSNotFound,length:0))
+        print("Line break",field.string.debugDescription)
+        precondition(field.string.contains("\n"))
+        try dumpView(composer.contentView!, "editorFilled")
+        key(kVK_Return,panel:composer)
+        pause(0.48)
+        let note = delegate.history.notes.first!
+        precondition(note.tags == ["灵感"] && line.memos.count == 1 && delegate.editor.panel == nil)
+        for text in ["带上咖啡，去江边散步 #周末","把会议笔记整理成时间线 #设计","下次旅行，去看一场北极光 #旅行","做一个记录日落的相册 #灵感"].prefix(max(0,min(4,line.capacity-1))) {
+            _ = try store.create(text:text,color:line.activeCount)
+            delegate.history.notes = try store.all()
+            line.sync(delegate.history.notes)
+        }
+        pause(1.05)
+        print("Line",line.hitRects,"Controls",line.controlRects)
+        try dumpView(panel.contentView!, "line")
+        precondition(line.hitRects.count == line.memos.count && line.controlRects.count >= 2)
+        for card in line.memos {
+            let x = line.center(of: card.id)
+            let y = Layout.ropeY(x: x, width: panel.frame.width)
+            precondition(delegate.updateHover(at: CGPoint(x: x,y: y-8)), "Missing clip target")
+        }
+        let point = line.hitRects[note.id]!
+        let down = CGPoint(x:point.midX,y:panel.frame.height - point.midY)
+        let root = panel.contentView!
+        let local = root.convert(down,from:nil)
+        let found = root.hitTest(root.isFlipped ? local : down)
+        print("Hit",String(describing: found))
+        func mouse(_ type: NSEvent.EventType, _ p: CGPoint) {
+            let e = NSEvent.mouseEvent(with:type,location:p,modifierFlags:[],
+                timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:panel.windowNumber,context:nil,
+                eventNumber:1,clickCount:1,pressure:1)!
+            panel.sendEvent(e)
+            pause(0.04)
+        }
+        let originX = line.center(of: note.id)
+        let moveLeft = originX > 260 ? -37.0 : 37.0
+        let side = CGPoint(x:down.x-37,y:down.y)
+        let finish = CGPoint(x:side.x+moveLeft,y:side.y-12)
+        mouse(.leftMouseDown,side)
+        mouse(.leftMouseDragged,finish)
+        mouse(.leftMouseUp,finish)
+        pause(0.29)
+        precondition(abs(line.center(of: note.id) - (originX + moveLeft)) < 0.01, "Off-center drag")
+        let pinX = line.center(of: note.id)
+        let peg = CGPoint(x:pinX,y:panel.frame.height - Layout.ropeY(x:pinX,width:panel.frame.width) + 4)
+        let to = CGPoint(x:peg.x-moveLeft,y:peg.y)
+        mouse(.leftMouseDown,peg)
+        precondition(line.pressedID == note.id, "Peg should be draggable")
+        mouse(.leftMouseDragged,to)
+        mouse(.leftMouseUp,to)
+        pause(0.33)
+        precondition(abs(line.center(of: note.id) - originX) < 0.01)
+        print("PASS free placement using body and clip")
+        if line.memos.count >= 2 {
+            let other = line.memos[1]
+            let to = CGPoint(x: line.center(of: other.id), y: down.y)
+            mouse(.leftMouseDown, down)
+            mouse(.leftMouseDragged, to)
+            precondition(line.stackTarget == other.id && !line.canStack)
+            pause(0.56)
+            precondition(line.canStack)
+            try dumpView(panel.contentView!, "ready")
+            mouse(.leftMouseUp, to)
+            pause(0.6)
+            precondition(line.stackCount(note.id) == 2 && !line.memos.contains(other))
+            precondition(line.activeCount == delegate.history.notes.count)
+            try dumpView(panel.contentView!, "stack")
+            let point = line.hitRects[note.id]!
+            let cover = CGPoint(x: point.midX, y: panel.frame.height - point.midY)
+            mouse(.leftMouseDown, cover)
+            mouse(.leftMouseUp, cover)
+            pause(0.64)
+            precondition(line.isExpanded && line.memos.contains(other))
+            try dumpView(panel.contentView!, "spread")
+            let card = line.hitRects[other.id]!
+            let take = CGPoint(x: card.maxX - 19, y: panel.frame.height - card.maxY + 15)
+            mouse(.leftMouseDown, take)
+            mouse(.leftMouseUp, take)
+            pause(0.45)
+            precondition(!line.isExpanded && line.memos.contains(other) && line.stackCount(note.id) == 1)
+            line.recenter()
+            pause(0.4)
+            print("PASS drag to stack, expand and extract by clicking the card")
+        }
+        let downNow = line.hitRects[note.id]!
+        let current = CGPoint(x: downNow.midX, y: panel.frame.height - downNow.midY)
+        let bounds = line.hitRects[note.id]!
+        let edge = CGPoint(x: bounds.maxX - 1, y: bounds.midY)
+        precondition(delegate.updateHover(at: edge))
+        for _ in 0..<30 {
+            precondition(delegate.updateHover(at: .init(x:bounds.maxX + 2, y:bounds.midY)))
+            precondition(line.hoverID == note.id)
+        }
+        precondition(!delegate.updateHover(at: .init(x:bounds.maxX+7, y:bounds.midY)))
+        precondition(line.hoverID == nil)
+        print("PASS hover stability at edge")
+        mouse(.leftMouseDown,current)
+        print("Pressed",line.pressedID ?? "none")
+        precondition(line.pressedID == note.id)
+        mouse(.leftMouseDragged,.init(x:current.x,y:current.y-36))
+        mouse(.leftMouseUp,.init(x:current.x,y:current.y-36))
+        precondition(line.activeCount == delegate.history.notes.count)
+        pause(0.36)
+        mouse(.leftMouseDown,current)
+        let below = CGPoint(x:current.x,y:current.y-75)
+        mouse(.leftMouseDragged,below)
+        print("Drag",line.pull)
+        precondition(line.pull > Line.releaseDistance)
+        try dumpView(panel.contentView!, "pull")
+        mouse(.leftMouseUp,below)
+        pause(0.64)
+        let archived = try store.all().first { $0.id == note.id }!
+        precondition(archived.archivedAt != nil && archived.completedAt == nil && line.activeCount == delegate.history.notes.count - 1)
+        delegate.archive(archived)
+        pause(0.38)
+        precondition(line.memos.last?.id == note.id)
+        delegate.complete(note)
+        precondition(line.memos.last?.completedAt != nil)
+        delegate.toggle()
+        pause(0.37)
+        precondition(!panel.isVisible && !line.revealed)
+        delegate.openEditor()
+        pause(0.15)
+        let editing = delegate.editor.panel!
+        key(kVK_Escape,panel:editing)
+        precondition(delegate.editor.panel == nil && !line.revealed)
+        delegate.openBook()
+        pause(0.48)
+        try dumpView(delegate.book!.contentView!, "history")
+        delegate.book?.close()
+        for i in 0...(2 * line.capacity) { try store.create(text:"测试便签 \(i)",color:i%5) }
+        line.sync(try store.all())
+        delegate.toggle()
+        pause(0.66)
+        precondition(line.pages == 1 && line.memos.count == line.capacity)
+        let automatic = line.memos.first { line.isAutomatic($0.id) }!
+        try dumpView(panel.contentView!, "overflow")
+        line.expand(automatic.id)
+        precondition(line.pages >= 2)
+        line.go(to:1)
+        pause(0.65)
+        precondition(!line.memos.isEmpty && line.page == 1)
+        let selected = line.memos[0]
+        line.takeOut(selected.id)
+        precondition(line.memos.contains(selected) && !line.isExpanded)
+        let reloaded = Line(defaults:defaults)
+        reloaded.resize(width:line.panelWidth)
+        reloaded.sync(try store.all())
+        precondition(reloaded.memos == line.memos)
+        delegate.toggle()
+        pause(0.37)
+        delegate.openEditor()
+        pause(0.12)
+        let new = delegate.editor.panel!
+        let pending = delegate.editor.state!.field!
+        pending.insertText("保持隐藏 #测试", replacementRange:NSRange(location:NSNotFound,length:0))
+        key(kVK_Return,panel:new)
+        precondition(!line.revealed && !panel.isVisible && line.memos.last?.text == "保持隐藏 #测试")
+        print("PASS marked text, hidden save, restore display order")
+        print("PASS native panel, editor, Return, Shift-Return, Esc, drag, restore, complete, pagination and book.")
+    }
+}

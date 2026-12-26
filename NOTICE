@@ -1,0 +1,32 @@
+MemoLine is built on Tendedero
+===============================
+
+The interaction — screenshots hung on a clothesline above the macOS menu bar,
+the rope, the aluminium clips, the sway in the breeze, and the reveal-and-
+retract behaviour — comes from Tendedero:
+
+    https://github.com/alejandrobujan/tendedero
+    Copyright (c) 2026 Alejandro Buján
+    MIT licensed
+
+MemoLine was built on top of that work. Parts of the source (the rope, the
+line's layout, the panel and shortcut plumbing) are derived from it.
+
+Tendedero's licence covers its source code only: it grants no rights to the
+Tendedero name or its icon. MemoLine therefore carries its own name and its
+own icon, and is not affiliated with Tendedero or endorsed by its author.
+
+晒笺 / Shaijian
+===============
+A separate adaptation of MemoLine by xbsheng, based on revision
+bef1316d9c8a331d37cd4cf0de7041db15d68a9b at https://github.com/xbsheng/MemoLine.
+Includes modified keyboard shortcut, line panel, rope, memo and editor code.
+Uses its own name and artwork and is independent of both upstream projects.
+MemoLine and Tendedero code remains subject to the original MIT terms.
+See LICENSE-MemoLine and LICENSE-Tendedero for the complete upstream notices.
+
+Original contributions to Shaijian
+Copyright (c) 2026 ZhouYang0694
+MIT + NO CLAUDE License (MITNC-1.0). See LICENSE.
+These terms apply to the original contributions only and do not replace or
+restrict rights granted by either upstream project.
