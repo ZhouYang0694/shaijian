@@ -32,14 +32,15 @@ Look for the clip in the menu bar. There is no Dock icon. You can reassign the s
 | Action | Gesture |
 | --- | --- |
 | Edit or change color | Click the note and choose a color in the top right of the editor. You can also right-click the note to change its color. |
-| Move | Drag the paper or its silver clip sideways. Neighboring notes make room. |
-| Stack | Hold a note over the center of another for half a second. Release when **松手叠放** appears, or move away to cancel. |
+| Move | Drag the paper or its silver clip sideways. Notes can overlap, and the app remembers where you leave them. |
+| Read a partly hidden note | Hover over its visible edge or clip to bring it to the front. Move away to restore the original order. |
+| Stack | Drag one note until the two clips line up. Hold still for about half a second. Release when **松手叠放** appears, or move away to cancel. |
 | Take one out | Click the stack, then drag a note sideways or click its bottom-right arrow. Click **收拢** to fold the stack again. |
-| Split a manual stack | Right-click it and choose **拆开整叠**. |
+| Split a stack | Right-click a closed stack and choose **拆开整叠**. |
 | Mark done | Click the circle at the bottom left. Click again to undo. |
 | Copy | Click the lower-right corner or right-click and choose **复制**. Use the context menu inside an expanded stack. |
 
-When the line fills up, older notes share a clip. They spread out again as you make room. Stacks you made by hand stay together. Scroll over an expanded stack or use the arrows on the left to turn pages.
+As the line fills up, notes move closer together and may overlap. **Only notes you stack by hand share a clip.** When the line extends beyond the screen, hover over a note and swipe sideways on your trackpad or use the scroll wheel. You can also click the arrows at either end of the line. To space notes evenly while keeping your stacks together, right-click a note and choose **居中排列**.
 
 ### Pick your paper and type
 

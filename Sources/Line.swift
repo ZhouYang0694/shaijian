@@ -20,13 +20,13 @@ extension Note {
     }
 }
 
-/// The view keeps a small page of notes alive even when the archive has grown large.
+/// Each independent note or hand-made pile has one position on the rope.
 /// Clip order and positions are display preferences. Content and status live in SQLite.
 final class Line: ObservableObject {
     @Published private(set) var memos: [Note] = []
     @Published private(set) var falling: Set<String> = []
-    @Published private(set) var page = 0
-    @Published private(set) var pages = 1
+    @Published private(set) var scrollOffset: CGFloat = 0
+    var maxScroll: CGFloat { track.overflow }
     @Published var revealed = false
     @Published private(set) var centers: [String: CGFloat] = [:]
     @Published var hoverID: String?
@@ -43,6 +43,7 @@ final class Line: ObservableObject {
     var isExpanded: Bool { expanded != nil }
     private var openMembers = Set<String>()
     private var dwell: Timer?
+    private var dwellOrigin = CGPoint.zero
     @Published private(set) var stackTarget: String?
     @Published private(set) var canStack = false
     var activeCount: Int { order.count }
@@ -50,35 +51,57 @@ final class Line: ObservableObject {
     // or swing transition. A clip has its own target above the card.
     private(set) var hitRects: [String: CGRect] = [:]
     private(set) var clipRects: [String: CGRect] = [:]
+    private(set) var overlapping: Set<String> = []
+    var viewport: CGRect {
+        let left: CGFloat = maxScroll > 0 ? 64 : 0
+        let right: CGFloat = maxScroll > 0 ? (panelWidth >= 540 ? 104 : 58) : 0
+        return CGRect(x: left, y: 0, width: max(0, panelWidth - left - right), height: Layout.panelHeight)
+    }
+
+    var onScreen: [Note] {
+        memos.filter { hitRects[$0.id] != nil || falling.contains($0.id) }
+    }
+
     private func updateRegions() {
         var bodies: [String: CGRect] = [:]
         var clips: [String: CGRect] = [:]
         let w = size.width, h = size.height
+        let visibleBounds = viewport
+        var previous: (id: String, rect: CGRect)?
+        overlapping.removeAll(keepingCapacity: true)
         for memo in memos where !falling.contains(memo.id) {
             let x = center(of: memo.id)
+            guard x + w / 2 + 10 > visibleBounds.minX, x - w / 2 - 10 < visibleBounds.maxX else { continue }
             let top = Layout.ropeY(x: x, width: panelWidth) - Layout.pinAbove
             let body = CGRect(x: x - w / 2, y: top + Layout.cardOffset, width: w, height: h)
             let rotation = CGAffineTransform(translationX: x, y: body.minY)
                 .rotated(by: memo.tilt * .pi / 180)
                 .translatedBy(x: -x, y: -body.minY)
-            bodies[memo.id] = body.applying(rotation)
-            clips[memo.id] = CGRect(origin: CGPoint(x: x - Layout.clipTarget.width / 2, y: top), size: Layout.clipTarget)
+            let rect = body.applying(rotation).intersection(visibleBounds)
+            let clip = CGRect(origin: CGPoint(x: x - Layout.clipTarget.width / 2, y: top),
+                              size: Layout.clipTarget).intersection(visibleBounds)
+            if !rect.isEmpty {
+                if let previous, rect.intersects(previous.rect) {
+                    overlapping.insert(previous.id)
+                    overlapping.insert(memo.id)
+                }
+                bodies[memo.id] = rect
+                previous = (memo.id, rect)
+            }
+            if !clip.isEmpty { clips[memo.id] = clip }
         }
         hitRects = bodies
         clipRects = clips
     }
     var controlRects: [CGRect] = []
     var panelWidth: CGFloat = 0
-    private(set) var capacity = 1
     private var live: [String: Note] = [:]
     private var order: [String]
     private var fractions: [String: Double]
-    private var initial: [String: CGFloat]?
+    private var dragStart: CGFloat = 0
     private var pointerStart: CGFloat = 0
-    private var track: RopeTrack { RopeTrack(width: panelWidth, count: memos.count, paged: pages > 1) }
+    private var track: RopeTrack { RopeTrack(width: panelWidth, count: memos.count, cardWidth: size.width) }
     private let defaults: UserDefaults
-    private var lastSwipe = Date.distantPast
-    private var swipeAmount: CGFloat = 0
     static let releaseDistance: CGFloat = 58
 
     var onEdit: (Note?) -> Void = { _ in }
@@ -98,15 +121,13 @@ final class Line: ObservableObject {
 
     func resize(width: CGFloat) {
         panelWidth = width
-        capacity = Layout.capacity(width: width)
         expanded = nil
-        page = 0
-        loadPage()
+        relayout()
     }
 
     func sync(_ notes: [Note], bringForward: String? = nil, dropping: String? = nil) {
         let active = notes.filter { $0.archivedAt == nil }
-        stacks.sync(active, promoting: bringForward)
+        stacks.sync(active)
         live = Dictionary(uniqueKeysWithValues: active.map { ($0.id, $0) })
         var seen = Set<String>()
         order = order.filter { live[$0] != nil && seen.insert($0).inserted }
@@ -117,7 +138,6 @@ final class Line: ObservableObject {
             order.removeAll { $0 == id }
             order.append(id)
             expanded = nil
-            page = 0
         }
         if defaults.stringArray(forKey: "pinOrder") != order { defaults.set(order, forKey: "pinOrder") }
         if let id = dropping, revealed, stackCount(id) == 1, memos.contains(where: { $0.id == id }) {
@@ -126,49 +146,43 @@ final class Line: ObservableObject {
             let delay = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.13 : 0.47
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.falling.contains(id) else { return }
-                self.loadPage()
+                self.relayout()
             }
         } else {
-            loadPage()
+            relayout(focusing: bringForward)
         }
     }
 
-    private func loadPage() {
-        var slots = stacks.piles(in: order, capacity: capacity)
+    private func relayout(focusing focus: String? = nil) {
+        resetDrag()
+        var slots = stacks.piles(in: order)
         openMembers = []
         if let previous = expanded, let i = slots.firstIndex(where: {
-            previous.automatic ? $0.automatic : (!$0.automatic && $0.ids.count > 1 && previous.ids.contains($0.front))
+            $0.ids.count > 1 && previous.ids.contains($0.front)
         }) {
             let pile = slots[i]
             expanded = pile
             openMembers = Set(pile.ids)
-            let spread = pile.ids.map { Pile(ids: [$0]) }
-            // Keep nearby pins in view if there is room. A long pile gets the
-            // full width, with pages only inside the expanded view.
-            if slots.count - 1 + spread.count <= capacity {
-                slots.replaceSubrange(i...i, with: spread)
-            } else {
-                slots = spread
-            }
+            slots.replaceSubrange(i...i, with: pile.ids.map { Pile(ids: [$0]) })
         } else { expanded = nil }
-        pages = max(1, (slots.count + capacity - 1) / capacity)
-        page = min(max(0, page), pages - 1)
-        let shown = slots.dropFirst(page * capacity).prefix(capacity)
-        visible = Dictionary(uniqueKeysWithValues: shown.map { ($0.front, $0) })
-        memos = shown.compactMap { live[$0.front] }
+        visible = Dictionary(uniqueKeysWithValues: slots.map { ($0.front, $0) })
         falling = []
-        resetDrag()
         hoverID = nil
-        var saved: [String: Double] = [:]
-        for pile in shown where !openMembers.contains(pile.front) {
-            saved[pile.front] = fractions[pile.positionKey]
+        // Opening a pile temporarily makes room for its members in sequence.
+        // Closing it restores the user's layout without writing the preview.
+        let ids = slots.map(\.front)
+        let rope = RopeTrack(width: panelWidth, count: ids.count, cardWidth: size.width)
+        centers = rope.layout(ids: ids, saved: isExpanded ? [:] : fractions)
+        memos = ids.compactMap { live[$0] }.sorted { centers[$0.id]! < centers[$1.id]! }
+        var offset = scrollOffset
+        if let focus, let x = centers[focus] {
+            offset = max(x - (rope.end - rope.overflow), min(offset, x - rope.start))
         }
-        centers = track.layout(ids: memos.map(\.id), saved: saved)
+        scrollOffset = min(rope.overflow, max(0, offset))
         updateRegions()
     }
 
     func stackCount(_ id: String) -> Int { visible[id]?.ids.count ?? 1 }
-    func isAutomatic(_ id: String) -> Bool { visible[id]?.automatic == true }
     func isSpread(_ id: String) -> Bool { openMembers.contains(id) }
     func backingColors(_ id: String) -> [Color] {
         guard let pile = visible[id] else { return [] }
@@ -178,15 +192,13 @@ final class Line: ObservableObject {
     func expand(_ id: String) {
         guard let pile = visible[id], pile.ids.count > 1, falling.isEmpty else { return }
         expanded = pile
-        page = 0
-        loadPage()
+        relayout(focusing: id)
     }
 
     func collapse() {
-        guard isExpanded else { return }
+        guard let pile = expanded else { return }
         expanded = nil
-        page = 0
-        loadPage()
+        relayout(focusing: pile.front)
     }
 
     func activate(_ note: Note) {
@@ -196,97 +208,107 @@ final class Line: ObservableObject {
 
     func merge(_ source: String, onto target: String) {
         guard source != target, let from = visible[source], let to = visible[target],
-              !from.automatic, !isExpanded, falling.isEmpty else { return }
-        if !to.automatic, panelWidth > 0 {
-            let anchor = initial?[target] ?? center(of: target)
-            fractions[from.front] = Double(anchor / panelWidth)
-            defaults.set(fractions, forKey: "clipPositionsV1")
-        }
+              !isExpanded, falling.isEmpty else { return }
+        var positions = centers
+        positions[source] = positions.removeValue(forKey: target)
         stacks.merge(from, onto: to)
-        loadPage()
+        let rope = RopeTrack(width: panelWidth, count: memos.count - 1, cardWidth: size.width)
+        remember(positions, on: rope)
+        relayout(focusing: source)
+        commitOrder(memos)
     }
 
     func takeOut(_ id: String, at x: CGFloat? = nil) {
         guard live[id] != nil, (isSpread(id) || stackCount(id) > 1), falling.isEmpty else { return }
-        stacks.detach(id)
-        if let x, panelWidth > 0 {
-            fractions[id] = Double(x / panelWidth)
-            defaults.set(fractions, forKey: "clipPositionsV1")
+        if let pile = expanded ?? visible[id], pile.front == id, pile.ids.count > 1 {
+            fractions[pile.ids[1]] = fractions[id]
         }
+        stacks.detach(id)
         expanded = nil
-        loadPage()
+        // A detached cover should not keep sharing its former pile's anchor.
+        fractions[id] = nil
+        if let x, track.width > 0 { fractions[id] = Double(x / track.width) }
+        defaults.set(fractions, forKey: "clipPositionsV1")
+        relayout(focusing: id)
+        commitOrder(memos)
     }
 
     func unstack(_ id: String) {
-        guard let pile = visible[id], pile.ids.count > 1, !pile.automatic, falling.isEmpty else { return }
+        guard let pile = visible[id], pile.ids.count > 1, falling.isEmpty else { return }
         stacks.separate(pile)
         expanded = nil
-        loadPage()
+        for member in pile.ids.dropFirst() { fractions[member] = nil }
+        defaults.set(fractions, forKey: "clipPositionsV1")
+        relayout(focusing: id)
+        commitOrder(memos)
     }
 
-    func go(to index: Int) {
-        guard pressedID == nil, index != page, index >= 0, index < pages else { return }
-        page = index
-        loadPage()
+    func pan(by delta: CGFloat) {
+        guard pressedID == nil, falling.isEmpty else { return }
+        let next = max(0, min(maxScroll, scrollOffset + delta))
+        guard next != scrollOffset else { return }
+        hoverID = nil
+        scrollOffset = next
+        updateRegions()
     }
 
     func scroll(_ event: NSEvent) {
-        guard pages > 1, pressedID == nil, event.momentumPhase.isEmpty else { return }
-        let now = Date()
-        if now.timeIntervalSince(lastSwipe) < 0.42 { return }
-        if event.phase == .began { swipeAmount = 0 }
         let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
-        swipeAmount += (abs(dx) >= abs(dy) ? dx : -dy) * (event.hasPreciseScrollingDeltas ? 1 : 28)
-        guard abs(swipeAmount) >= 22 else { return }
-        go(to: page + (swipeAmount > 0 ? 1 : -1))
-        lastSwipe = now
-        swipeAmount = 0
+        let delta = abs(dx) >= abs(dy) ? dx : dy
+        pan(by: -delta * (event.hasPreciseScrollingDeltas ? 1 : RopeTrack.minimumGap))
     }
 
     func center(of id: String) -> CGFloat {
-        centers[id] ?? panelWidth / 2
+        guard let x = centers[id] else { return panelWidth / 2 }
+        return x - scrollOffset
     }
 
     func recenter() {
         guard pressedID == nil, falling.isEmpty else { return }
         if isExpanded { collapse() }
-        for pile in visible.values { fractions[pile.positionKey] = nil }
+        for id in order { fractions[id] = nil }
         defaults.set(fractions, forKey: "clipPositionsV1")
-        let byPosition = memos.sorted { center(of: $0.id) < center(of: $1.id) }
-        commitOrder(byPosition)
-        centers = track.layout(ids: memos.map(\.id), saved: fractions)
-        updateRegions()
+        commitOrder(memos)
+        relayout()
     }
 
     func pressed(_ id: String, pointerX: CGFloat? = nil) {
-        guard falling.isEmpty, centers[id] != nil else { return }
+        guard falling.isEmpty, let start = centers[id] else { return }
         pressedID = id
-        initial = centers
+        dragStart = start
         pointerStart = pointerX ?? center(of: id)
     }
 
     func drag(_ id: String, x: CGFloat, distance: CGFloat) {
-        guard id == pressedID, let initial, let start = initial[id] else { return }
+        guard id == pressedID else { return }
         let dx = x - pointerStart
         // Lock a sideways drag to the rope, even when a hand arcs down along
         // the sag. A vertical pull remains reversible until mouse-up.
         if reorderID == id || (abs(dx) > 4 && abs(dx) >= max(0, distance) * 0.9) {
             if reorderID != id { reorderID = id; pull = 0 }
-            let target = track.clamp(start + dx)
-            let nearby = !isExpanded && !isAutomatic(id) ? initial.first {
-                $0.key != id && abs(target - $0.value) <= size.width * 0.27
-            }?.key : nil
-            considerStack(nearby)
-            var positions = nearby != nil || isSpread(id) ? initial : track.placing(id, at: target, among: initial)
-            positions[id] = target
-            if centers != positions { centers = positions }
+            let rope = track
+            let intended = dragStart + dx
+            let bounds = viewport
+            let left = scrollOffset + bounds.minX + Layout.clipTarget.width / 2
+            let right = scrollOffset + bounds.maxX - Layout.clipTarget.width / 2
+            let target = rope.clamp(min(right, max(left, intended)))
+            // Only one other clip can be within 15 pt. Incidental paper overlap
+            // never starts a timer. Test pointer motion even at a clamped end.
+            let nearby = isExpanded ? nil : clipRects.keys.first {
+                $0 != id && abs(intended - centers[$0]!) <= 15 && abs(target - centers[$0]!) <= 15
+            }
+            considerStack(nearby, pointer: CGPoint(x: x, y: distance))
+            if centers[id] != target { centers[id] = target }
         } else {
             if stackCount(id) == 1 { pull = min(110, max(0,distance)) }
         }
     }
 
-    private func considerStack(_ target: String?) {
-        guard stackTarget != target else { return }
+    private func considerStack(_ target: String?, pointer: CGPoint = .zero) {
+        if stackTarget == target {
+            if target == nil || canStack || hypot(pointer.x - dwellOrigin.x, pointer.y - dwellOrigin.y) <= 4 { return }
+        }
+        dwellOrigin = pointer
         dwell?.invalidate()
         dwell = nil
         stackTarget = target
@@ -304,36 +326,41 @@ final class Line: ObservableObject {
 
     func release(_ memo: Note) {
         guard memo.id == pressedID else { return }
-        if reorderID == memo.id, let initial, panelWidth > 0 {
-            let x = center(of: memo.id)
+        if reorderID == memo.id, let x = centers[memo.id], panelWidth > 0 {
             if canStack, let target = stackTarget {
                 merge(memo.id, onto: target)
                 return
             }
             if isSpread(memo.id) {
-                if let start = initial[memo.id], abs(start - x) >= 24 {
+                if abs(dragStart - x) >= 24 {
                     takeOut(memo.id, at: x)
                 } else { resetDrag() }
                 return
             }
-            let positions = track.placing(memo.id, at: x, among: initial)
-            for (id, position) in positions where !isSpread(id) {
-                if let key = visible[id]?.positionKey { fractions[key] = Double(position / panelWidth) }
-            }
-            defaults.set(fractions, forKey: "clipPositionsV1")
+            let rope = track
+            let positions = rope.placing(memo.id, at: x, among: centers)
+            remember(positions, on: rope)
             if centers != positions { centers = positions }
             commitOrder(memos.sorted { center(of: $0.id) < center(of: $1.id) })
+            reorderID = nil
             updateRegions()
-            self.initial = nil
         } else if pull >= Self.releaseDistance {
             onArchive(memo)
         }
         resetDrag()
     }
 
+    private func remember(_ positions: [String: CGFloat], on rope: RopeTrack) {
+        guard rope.width > 0 else { return }
+        for (id, position) in positions where !isSpread(id) {
+            fractions[id] = Double(position / rope.width)
+        }
+        defaults.set(fractions, forKey: "clipPositionsV1")
+    }
+
     private func commitOrder(_ items: [Note]) {
         // Reorder only the visible covers. Hidden notes remain in pinOrder.
-        let keys = items.filter { !isAutomatic($0.id) && !isSpread($0.id) }.map(\.id)
+        let keys = items.filter { !isSpread($0.id) }.map(\.id)
         let members = Set(keys)
         var next = keys.makeIterator()
         for index in order.indices where members.contains(order[index]) {
@@ -345,8 +372,7 @@ final class Line: ObservableObject {
 
     func resetDrag() {
         considerStack(nil)
-        if let initial, reorderID != nil { centers = initial }
-        initial = nil
+        if let id = reorderID { centers[id] = dragStart }
         pressedID = nil
         reorderID = nil
         pull = 0

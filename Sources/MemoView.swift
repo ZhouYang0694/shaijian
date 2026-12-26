@@ -39,12 +39,12 @@ struct MemoView: View {
             card
                 .background { backs }
                 .overlay {
-                    if stacking {
-                        Text(line.canStack ? "松手叠放" : "停留叠放")
+                    if stacking && line.canStack {
+                        Text("松手叠放")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 11).padding(.vertical, 6)
-                            .background(line.canStack ? Color.accentColor : Color.black.opacity(0.72), in: Capsule())
+                            .background(Color.accentColor, in: Capsule())
                             .allowsHitTesting(false)
                     }
                 }
@@ -58,6 +58,7 @@ struct MemoView: View {
         .offset(y: arrived || reduce ? 0 : -34)
         .opacity(arrived ? 1 : 0)
         .onAppear {
+            if line.maxScroll > 0 { arrived = true; return }
             swing = 12
             withAnimation(reduce ? nil : .spring(response: 0.48, dampingFraction: 0.72)) { arrived = true }
             withAnimation(.interpolatingSpring(stiffness: 48, damping: 4.2)) { swing = 0 }
@@ -116,6 +117,12 @@ struct MemoView: View {
         .background(LinearGradient(colors: [ink.opacity(scheme == .dark ? 0.26 : 0.38), ink.opacity(0.14)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing), in: shape)
         .background(.regularMaterial, in: shape)
+        .background {
+            // Text on a neighboring sheet should never show through this one.
+            if line.overlapping.contains(memo.id) || line.reorderID == memo.id {
+                shape.fill(Color(nsColor: .windowBackgroundColor))
+            }
+        }
         .background { shape.fill(.black.opacity(0.08)).shadow(color: .black.opacity(0.18), radius: 6, y: 4) }
         .overlay(shape.strokeBorder(.white.opacity(ready ? 0.96 : 0.36), lineWidth: ready ? 2 : 0.75))
         .overlay(GrabArea(memo: memo, line: line))
@@ -126,7 +133,7 @@ struct MemoView: View {
         .accessibilityActions {
             if count > 1 {
                 Button("取出最上面一张") { line.takeOut(memo.id) }
-                if !line.isAutomatic(memo.id) { Button("拆开整叠") { line.unstack(memo.id) } }
+                Button("拆开整叠") { line.unstack(memo.id) }
             } else {
                 if spread { Button("单独挂出") { line.takeOut(memo.id) } }
                 Button("收好") { line.onArchive(memo) }
@@ -142,7 +149,7 @@ struct MemoView: View {
                 Image(systemName: "square.stack")
                 Text("\(count) 张").monospacedDigit()
                 Spacer(minLength: 1)
-                Text(stacking ? "移开取消" : (hovering ? "点击展开" : (line.isAutomatic(memo.id) ? "自动叠放" : "展开")))
+                Text(stacking ? (line.canStack ? "移开取消" : "停稳叠放") : (hovering ? "点击展开" : "展开"))
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
             }
             .font(.system(size: max(11, 12 * scale), weight: .medium))
@@ -159,7 +166,7 @@ struct MemoView: View {
                     } else if copied {
                         Text("已复制")
                     } else if stacking {
-                        Text("移开取消")
+                        Text(line.canStack ? "移开取消" : "停稳叠放")
                     } else if spread {
                         Text(line.reorderID == memo.id ? "松手取出" : "单独挂出")
                     } else if line.reorderID == memo.id {

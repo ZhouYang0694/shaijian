@@ -98,7 +98,7 @@ enum PlacementTests {
         try near(loaded.center(of: a.id), target, "Editing moved the pin")
         let b = note(2)
         loaded.sync([b, edited], bringForward: b.id)
-        try check(loaded.memos.count == 2, "Both notes should fit on one page")
+        try check(loaded.memos.count == 2, "Adding a note hid a pin")
         try near(loaded.center(of: a.id), target, "Adding a note displaced a free pin with space available")
         try check(abs(loaded.center(of: b.id) - target) >= Layout.cardWidth, "New note overlaps old note")
     }
@@ -165,7 +165,7 @@ enum PlacementTests {
         line.merge(c.id, onto: b.id)
         try check(line.memos == [c] && line.activeCount == 3, "Merging must change only the visible covers")
         let loaded = fixture(defaults, notes)
-        try check(loaded.memos == [c] && loaded.stackCount(c.id) == 3 && !loaded.isAutomatic(c.id),
+        try check(loaded.memos == [c] && loaded.stackCount(c.id) == 3,
                   "The hand-made stack or its top card did not persist")
         loaded.expand(c.id)
         try check(loaded.isExpanded && Set(loaded.memos.map(\.id)) == Set(notes.map(\.id)),
@@ -203,41 +203,76 @@ enum PlacementTests {
         }
     }
 
-    private static func automaticStacks(_ defaults: UserDefaults) throws {
-        let line = fixture(defaults, [])
-        let capacity = line.capacity
-        let notes = (1...(capacity * 2 + 2)).reversed().map { note($0) }
-        line.sync(notes)
-        let recent = Set(notes.prefix(capacity - 1).map(\.id))
-        let older = Set(notes.dropFirst(capacity - 1).map(\.id))
-        let covers = line.memos.filter { line.isAutomatic($0.id) }
-        guard covers.count == 1, let cover = covers.first else {
-            throw Failure(description: "Expected one automatic stack for overflow")
+    private static func partialOverlap(_ defaults: UserDefaults) throws {
+        let a = note(1), b = note(2)
+        let line = fixture(defaults, [b, a])
+        let anchor = line.center(of: b.id)
+        for offset: CGFloat in [-64, 64] {
+            let x = anchor + offset
+            move(a, on: line, to: x)
+            for current in [line, fixture(defaults, [b, a])] {
+                try check(current.memos.count == 2 && current.stackCount(a.id) == 1,
+                          "Overlapping papers became a stack")
+                try near(current.center(of: a.id), x, "Free overlap snapped to another position")
+                try near(current.center(of: b.id), anchor, "Overlapping a paper displaced its clip")
+            }
         }
-        try check(line.memos.count == capacity && recent.isSubset(of: Set(line.memos.map(\.id))),
-                  "Overflow should leave the latest cards visible")
-        try check(line.stackCount(cover.id) == older.count, "Wrong automatic stack count")
-        line.expand(cover.id)
-        var seen = [String]()
-        var oldestPage = 0
-        let oldest = notes.last!
-        for index in 0..<line.pages {
-            line.go(to: index)
-            seen += line.memos.map(\.id).filter { older.contains($0) }
-            if line.memos.contains(oldest) { oldestPage = index }
+        move(a, on: line, to: anchor)
+        let gap = abs(line.center(of: a.id) - line.center(of: b.id))
+        try check(gap >= 39.99 && gap < Layout.cardWidth, "A quick drop should leave both pins accessible")
+    }
+
+    private static func densityAndScroll(_ defaults: UserDefaults) throws {
+        let notes = (1...80).reversed().map { note($0) }
+        let line = fixture(defaults, Array(notes.prefix(10)))
+        func checkPins(_ expected: [Note]) throws {
+            try check(Set(line.memos.map(\.id)) == Set(expected.map(\.id)) && line.memos.count == expected.count,
+                      "Missing or duplicate covers on a crowded rope")
+            try check(line.memos.allSatisfy { line.stackCount($0.id) == 1 }, "A stack was created automatically")
+            let xs = line.memos.map { line.center(of: $0.id) }.sorted()
+            for (left, right) in zip(xs, xs.dropFirst()) {
+                try check(right - left >= 39.99, "Clips became too close to grab")
+            }
         }
-        try check(Set(seen) == older && seen.count == older.count, "Overflow pages skipped or repeated a card")
-        line.go(to: oldestPage)
-        line.takeOut(oldest.id)
-        try check(!line.isExpanded && line.memos.contains(oldest) && line.stackCount(oldest.id) == 1,
-                  "An extracted card immediately went back into overflow")
-        line.resize(width: width * 4)
-        try check(Set(line.memos.map(\.id)) == Set(notes.map(\.id)), "More space should release all overflow")
+        // Ten papers still fit when the decorative gaps shrink.
+        line.resize(width: Layout.cardWidth * 10 + 200)
+        try checkPins(Array(notes.prefix(10)))
+        let xs = line.memos.map { line.center(of: $0.id) }.sorted()
+        try check(zip(xs, xs.dropFirst()).allSatisfy { pair in pair.1 - pair.0 >= Layout.cardWidth - 0.01 },
+                  "Papers overlapped before the gaps were used")
         line.resize(width: width)
-        try check(line.memos.contains { line.isAutomatic($0.id) }, "Narrowing the screen failed to restack")
-        line.sync(Array(notes.prefix(capacity)))
-        try check(line.memos.count == capacity && line.memos.allSatisfy { line.stackCount($0.id) == 1 },
-                  "A full but fitting rope should have no automatic stack")
+        line.sync(Array(notes.prefix(16)))
+        try checkPins(Array(notes.prefix(16)))
+        try near(line.maxScroll, 0, "Rope started scrolling before the clips needed it")
+        try check(line.memos.allSatisfy { line.center(of: $0.id) >= 0 && line.center(of: $0.id) <= width },
+                  "A moderately crowded rope should still show every clip")
+        line.resize(width: 680)
+        try checkPins(Array(notes.prefix(16)))
+        try check(line.maxScroll > 0, "Narrowing the rope left no way to reach the other end")
+        line.resize(width: width)
+        line.sync(notes)
+        try checkPins(notes)
+        try check(line.maxScroll > 0, "Dense rope did not extend past the screen")
+        line.pan(by: -line.maxScroll * 2)
+        try near(line.scrollOffset, 0, "Scroll escaped the left end")
+        let before = line.center(of: notes[0].id)
+        line.pan(by: 73)
+        try near(line.center(of: notes[0].id), before - 73, "Pan did not translate the rope")
+        line.pan(by: -73)
+        var reachable = Set<String>()
+        for _ in 0...Int(ceil(line.maxScroll / 300)) {
+            for (id, rect) in line.clipRects where rect.width >= Layout.clipTarget.width - 0.01
+                    && rect.minX >= 0 && rect.maxX <= width {
+                try near(rect.midX, line.center(of: id), "Clip hit region lagged behind the paper")
+                reachable.insert(id)
+            }
+            line.pan(by: 300)
+        }
+        try near(line.scrollOffset, line.maxScroll, "Scroll escaped the right end")
+        try check(reachable == Set(notes.map(\.id)), "Scrolling could not reach every independent clip")
+        line.sync(Array(notes.prefix(4)))
+        try checkPins(Array(notes.prefix(4)))
+        try near(line.scrollOffset, 0, "Removing excess notes stranded the viewport")
     }
 
     private static func cancelStack(_ defaults: UserDefaults) throws {
@@ -262,34 +297,108 @@ enum PlacementTests {
         try check(!line.canStack && line.stackTarget == nil && line.memos.count == 2, "Cancel still merged")
     }
 
+    private static func dwellStack(_ defaults: UserDefaults) throws {
+        let a = note(1), b = note(2)
+        let line = fixture(defaults, [b, a])
+        let anchor = line.center(of: b.id)
+        line.pressed(a.id)
+        // Stay near the same target for over half a second, without settling.
+        for delta: CGFloat in [-8, 0, 8] {
+            line.drag(a.id, x: anchor + delta, distance: 0)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.21))
+        }
+        try check(!line.canStack, "Moving steadily across a target armed a merge")
+        line.release(a)
+        try check(line.memos.count == 2, "Slow pass merged the notes")
+
+        let x = line.center(of: b.id)
+        line.pressed(a.id)
+        line.drag(a.id, x: x, distance: 0)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        try check(line.canStack && line.memos.count == 2, "Dwell should arm the drop and wait for release")
+        line.drag(a.id, x: x - 70, distance: 0)
+        try check(!line.canStack && line.stackTarget == nil, "Moving away left the merge armed")
+        line.release(a)
+        try check(line.memos.count == 2, "Moving away after the prompt still merged notes")
+
+        line.pressed(a.id)
+        line.drag(a.id, x: x, distance: 0)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        line.release(a)
+        for current in [line, fixture(defaults, [b, a])] {
+            try check(current.memos == [a] && current.stackCount(a.id) == 2,
+                      "Releasing after the prompt did not create a persistent stack")
+            try near(current.center(of: a.id), x, "Merged stack moved away from the target")
+        }
+    }
+
+    private static func oldPreferences(_ defaults: UserDefaults) throws {
+        let notes = (1...15).map { note($0) }
+        let ids = notes.map(\.id)
+        defaults.set(ids, forKey: "pinOrder")
+        defaults.set(Array(ids.reversed()), forKey: "stackPriorityV1")
+        defaults.set([[ids[0], ids[1]]], forKey: "manualStacksV1")
+        defaults.set(["overflow": 0.2, ids[0]: 0.25, ids[5]: 0.7], forKey: "clipPositionsV1")
+        let line = fixture(defaults, notes)
+        try check(line.memos.count == 14 && line.stackCount(ids[0]) == 2,
+                  "Old automatic overflow should dissolve without changing manual piles")
+        try check(line.memos.allSatisfy { $0.id == ids[0] || line.stackCount($0.id) == 1 },
+                  "Old overflow turned into a saved group")
+        line.recenter()
+        line.resize(width: 640)
+        line.pan(by: line.maxScroll)
+        let a = line.memos.last!, b = line.memos.dropLast().last!
+        let x = line.center(of: b.id)
+        line.pressed(a.id)
+        line.drag(a.id, x: x, distance: 0)
+        try check(line.stackTarget == b.id, "A scrolled drag used the wrong coordinate space")
+        line.drag(a.id, x: 1000, distance: 0)
+        try check(line.stackTarget == nil, "Dragging beyond the rope armed a hidden stack")
+        line.resetDrag()
+        let fresh = note(16)
+        line.pan(by: -line.maxScroll)
+        line.sync([fresh] + notes, bringForward: fresh.id)
+        try check(line.clipRects[fresh.id] != nil && line.scrollOffset > 0,
+                  "A newly hung card stayed outside the viewport")
+        line.resize(width: width)
+        try check(line.stackCount(ids[0]) == 2, "Manual group changed during scrolling")
+    }
+
+    private static func edgeDwell(_ defaults: UserDefaults) throws {
+        let a = note(1), b = note(2), c = note(3)
+        let line = fixture(defaults, [c, b, a])
+        move(c, on: line, to: width)
+        let x = line.center(of: c.id)
+        let neighbor = line.center(of: b.id)
+        line.pressed(a.id)
+        line.drag(a.id, x: x + 75, distance: 0)
+        try check(line.stackTarget == nil, "Clamping the last clip should not imply alignment")
+        line.drag(a.id, x: x, distance: 0)
+        try check(line.stackTarget == c.id, "The last clip cannot be stacked")
+        line.drag(a.id, x: x + 60, distance: 0)
+        try check(line.stackTarget == nil, "Leaving past the last clip did not cancel")
+        line.resetDrag()
+        line.merge(a.id, onto: c.id)
+        try near(line.center(of: b.id), neighbor, "A merge moved an unrelated neighbor")
+        try near(line.center(of: a.id), x, "Merged cover left the end of the rope")
+    }
+
     private static func mixedStacks(_ defaults: UserDefaults) throws {
         let a = note(1), b = note(2)
         let line = fixture(defaults, [b, a])
         line.merge(b.id, onto: a.id)
-        let recent = (3...(line.capacity + 4)).reversed().map { note($0) }
-        let notes = recent + [b, a]
+        let notes = (3...50).reversed().map { note($0) } + [b, a]
         line.sync(notes)
-        let cover = try requireAuto(line)
-        line.expand(cover.id)
-        try check(line.memos.contains(a) && line.memos.contains(b), "Hidden manual notes unreachable")
-        line.collapse()
-        let reloaded = fixture(defaults, notes)
-        reloaded.resize(width: width * 3)
-        try check(reloaded.stackCount(b.id) == 2 && !reloaded.isAutomatic(b.id), "Overflow destroyed a manual pile")
-        reloaded.resize(width: width)
-        let target = try requireAuto(reloaded)
-        let fresh = recent[0]
-        reloaded.merge(fresh.id, onto: target.id)
-        let newTarget = try requireAuto(reloaded)
-        reloaded.expand(newTarget.id)
-        try check(reloaded.memos.contains(fresh), "Explicit drop onto overflow did not move the note")
-    }
-
-    private static func requireAuto(_ line: Line) throws -> Note {
-        guard let cover = line.memos.first(where: { line.isAutomatic($0.id) }) else {
-            throw Failure(description: "Missing overflow")
+        let loaded = fixture(defaults, notes)
+        for w in [width, 680, width * 3] {
+            loaded.resize(width: w)
+            try check(loaded.memos.count == notes.count - 1 && loaded.stackCount(b.id) == 2,
+                      "Crowding changed a manual stack")
+            loaded.expand(b.id)
+            try check(Set(loaded.memos.map(\.id)) == Set(notes.map(\.id)),
+                      "Opening a stack hid nearby notes or lost members")
+            loaded.collapse()
         }
-        return cover
     }
 
     static func main() throws {
@@ -300,9 +409,13 @@ enum PlacementTests {
             ("crossing, order, persistent recentering", crossAndRecenter),
             ("manual stacks, extraction and persistence", manualStacks),
             ("archived stack members stay archived", archivedMembers),
-            ("automatic stacks, paging, extraction and resize", automaticStacks),
+            ("partial overlap and pin accessibility", partialOverlap),
+            ("crowding, resize and scroll reachability", densityAndScroll),
             ("cancel and quick drag do not merge", cancelStack),
-            ("manual piles survive automatic overflow", mixedStacks)
+            ("stationary dwell, cancellation and release", dwellStack),
+            ("last clip dwell and stable neighbors", edgeDwell),
+            ("legacy preferences, scrolled drag and arrival", oldPreferences),
+            ("manual piles survive crowding", mixedStacks)
         ]
         for (name, run) in checks {
             let suite = "test.Placement.\(UUID().uuidString)"

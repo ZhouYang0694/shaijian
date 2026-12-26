@@ -186,16 +186,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // suppresses edge jitter. Only publish an actual change of hovered card.
     func updateHover(at point: CGPoint) -> Bool {
         let current = line.hoverID
-        var id: String?
-        if let current, let rect = line.hitRects[current],
-           rect.insetBy(dx: -4, dy: -4).contains(point) {
+        // Clips remain reachable above overlapping paper. Otherwise follow
+        // the drawing order and keep the raised card active across its body.
+        let id: String?
+        if let clip = line.clipRects.first(where: { $0.value.contains(point) }) {
+            id = clip.key
+        } else if let current, let rect = line.hitRects[current],
+                  rect.insetBy(dx: -4, dy: -4).contains(point) {
             id = current
         } else {
-            id = line.hitRects.first { $0.value.contains(point) }?.key
+            id = line.memos.last { line.hitRects[$0.id]?.contains(point) == true }?.id
         }
         if current != id { line.hoverID = id }
-        return id != nil || line.clipRects.values.contains { $0.contains(point) }
-            || line.controlRects.contains { $0.insetBy(dx: -2, dy: -2).contains(point) }
+        return id != nil || line.controlRects.contains { $0.insetBy(dx: -2, dy: -2).contains(point) }
     }
 
     func changeSize(_ size: Layout.Size) {
@@ -436,7 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if line.isExpanded {
             menu.addItem(ClosureMenuItem("收拢便签叠", symbol: "square.stack") { [weak self] in self?.line.collapse() })
         }
-        let tidy = ClosureMenuItem("本页居中排列", symbol: "align.horizontal.center") { [weak self] in
+        let tidy = ClosureMenuItem("居中排列", symbol: "align.horizontal.center") { [weak self] in
             self?.line.recenter()
         }
         tidy.isEnabled = !line.memos.isEmpty

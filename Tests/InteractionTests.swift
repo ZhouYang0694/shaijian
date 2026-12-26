@@ -117,7 +117,7 @@ import FoundationModels
         pause(0.48)
         let note = delegate.history.notes.first!
         precondition(note.tags == ["灵感"] && line.memos.count == 1 && delegate.editor.panel == nil)
-        for text in ["带上咖啡，去江边散步 #周末","把会议笔记整理成时间线 #设计","下次旅行，去看一场北极光 #旅行","做一个记录日落的相册 #灵感"].prefix(max(0,min(4,line.capacity-1))) {
+        for text in ["带上咖啡，去江边散步 #周末","把会议笔记整理成时间线 #设计","下次旅行，去看一场北极光 #旅行","做一个记录日落的相册 #灵感"] {
             _ = try store.create(text:text,color:line.activeCount)
             delegate.history.notes = try store.all()
             line.sync(delegate.history.notes)
@@ -240,21 +240,64 @@ import FoundationModels
         pause(0.48)
         try dumpView(delegate.book!.contentView!, "history")
         delegate.book?.close()
-        for i in 0...(2 * line.capacity) { try store.create(text:"测试便签 \(i)",color:i%5) }
+        let count = Int(line.panelWidth / (line.size.width * 0.6))
+        for i in 0..<count { try store.create(text:"测试便签 \(i)",color:i%5) }
         line.sync(try store.all())
+        line.recenter()
         delegate.toggle()
+        pause(0.75)
+        precondition(line.memos.count == line.activeCount && line.maxScroll == 0)
+        let back = line.memos[1], front = line.memos[2]
+        let backRect = line.hitRects[back.id]!, frontRect = line.hitRects[front.id]!
+        precondition(backRect.intersects(frontRect))
+        let seam = backRect.intersection(frontRect)
+        let shared = CGPoint(x: seam.midX, y: seam.midY)
+        let exposed = CGPoint(x: backRect.minX + 16, y: backRect.midY)
+        _ = delegate.updateHover(at: .zero)
+        precondition(delegate.updateHover(at: shared) && line.hoverID == front.id)
+        let stationary = line.centers
+        precondition(delegate.updateHover(at: exposed) && line.hoverID == back.id)
+        precondition(delegate.updateHover(at: shared) && line.hoverID == back.id)
+        root.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        try dumpView(root, "overlap")
+        let sharedPoint = CGPoint(x: shared.x, y: panel.frame.height - shared.y)
+        mouse(.leftMouseDown, sharedPoint)
+        precondition(line.pressedID == back.id, "Wrong card received a click after raising it")
+        line.resetDrag()
+        mouse(.leftMouseUp, sharedPoint)
+        precondition(line.centers == stationary)
+        _ = delegate.updateHover(at: .zero)
+        precondition(line.hoverID == nil && delegate.updateHover(at: shared) && line.hoverID == front.id)
+        for card in line.memos {
+            let rect = line.clipRects[card.id]!
+            precondition(delegate.updateHover(at: CGPoint(x: rect.midX, y: rect.midY)) && line.hoverID == card.id)
+        }
+        print("PASS hit order, temporary hover and exposed clips")
+        for i in 0..<Int(line.panelWidth / 40) { try store.create(text:"侧滑测试 \(i)",color:i%5) }
+        line.sync(try store.all())
         pause(0.66)
-        precondition(line.pages == 1 && line.memos.count == line.capacity)
-        let automatic = line.memos.first { line.isAutomatic($0.id) }!
-        try dumpView(panel.contentView!, "overflow")
-        line.expand(automatic.id)
-        precondition(line.pages >= 2)
-        line.go(to:1)
-        pause(0.65)
-        precondition(!line.memos.isEmpty && line.page == 1)
-        let selected = line.memos[0]
-        line.takeOut(selected.id)
-        precondition(line.memos.contains(selected) && !line.isExpanded)
+        precondition(line.maxScroll > 0 && line.memos.count == line.activeCount)
+        precondition(line.controlRects.count == 4, "Scroll controls missing")
+        precondition(line.onScreen.count < line.memos.count)
+        try dumpView(root, "overflow")
+        let rightArrow = line.controlRects.filter { $0.midX > line.panelWidth / 2 }.max(by: { $0.midY < $1.midY })!
+        let arrow = CGPoint(x: rightArrow.midX, y: panel.frame.height - rightArrow.midY)
+        mouse(.leftMouseDown, arrow)
+        mouse(.leftMouseUp, arrow)
+        pause(0.25)
+        precondition(line.scrollOffset > 0)
+        line.pan(by: line.maxScroll)
+        pause(0.20)
+        precondition(line.clipRects[line.memos.last!.id] != nil && line.clipRects[line.memos.first!.id] == nil)
+        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                            wheel1: 0, wheel2: 85, wheel3: 0)!
+        panel.sendEvent(NSEvent(cgEvent: wheel)!)
+        pause(0.15)
+        precondition(line.scrollOffset < line.maxScroll, "Horizontal wheel event was not routed")
+        try dumpView(root, "scrolled")
+        precondition(line.memos.allSatisfy { line.stackCount($0.id) == 1 })
+        print("PASS continuous rope, arrow, event routing and scrolling")
         let reloaded = Line(defaults:defaults)
         reloaded.resize(width:line.panelWidth)
         reloaded.sync(try store.all())
@@ -269,6 +312,6 @@ import FoundationModels
         key(kVK_Return,panel:new)
         precondition(!line.revealed && !panel.isVisible && line.memos.last?.text == "保持隐藏 #测试")
         print("PASS marked text, hidden save, restore display order")
-        print("PASS native panel, editor, Return, Shift-Return, Esc, drag, restore, complete, pagination and book.")
+        print("PASS native panel, editor, Return, Shift-Return, Esc, drag, restore, complete, overlap, scrolling and book.")
     }
 }

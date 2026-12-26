@@ -73,9 +73,7 @@ final class GrabView: NSView {
         if line.stackCount(note.id) > 1 {
             menu.addItem(ClosureMenuItem("展开这叠便签", symbol: "square.stack") { line.expand(note.id) })
             menu.addItem(ClosureMenuItem("取出最上面一张", symbol: "arrow.up.right") { line.takeOut(note.id) })
-            if !line.isAutomatic(note.id) {
-                menu.addItem(ClosureMenuItem("拆开整叠", symbol: "rectangle.split.3x1") { line.unstack(note.id) })
-            }
+            menu.addItem(ClosureMenuItem("拆开整叠", symbol: "rectangle.split.3x1") { line.unstack(note.id) })
             NSMenu.popUpContextMenu(menu, with: event, for: self)
             return
         }
@@ -98,7 +96,7 @@ final class GrabView: NSView {
         }
         palette.submenu = submenu
         menu.addItem(palette)
-        menu.addItem(ClosureMenuItem("本页居中排列", symbol: "align.horizontal.center") { line.recenter() })
+        menu.addItem(ClosureMenuItem("居中排列", symbol: "align.horizontal.center") { line.recenter() })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(note.completedAt == nil ? "标记完成" : "取消完成",
                                      symbol: "checkmark.circle") { line.onComplete(note) })

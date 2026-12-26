@@ -31,7 +31,6 @@ enum Layout {
     }
     static var cardWidth: CGFloat { size.width }
     static var cardHeight: CGFloat { size.height }
-    static var spacing: CGFloat { cardWidth + 24 }
     static var panelHeight: CGFloat { cardHeight + 282 }
     static let ropeTop: CGFloat = 17
     static let pinAbove: CGFloat = 13
@@ -40,14 +39,10 @@ enum Layout {
     static let cardOffset: CGFloat = 19
     static let pinSpacing = cardOffset - clipTarget.height
     static func sag(width: CGFloat) -> CGFloat { min(44, width * 0.026) }
-    static func capacity(width: CGFloat) -> Int { max(1, Int((width - 242) / spacing)) }
     static func ropeY(x: CGFloat, width: CGFloat) -> CGFloat {
         guard width > 0 else { return ropeTop }
         let f = x / width
         return ropeTop + 4 * sag(width: width) * f * (1 - f)
-    }
-    static func x(index: Int, count: Int, width: CGFloat) -> CGFloat {
-        width / 2 + (CGFloat(index) - CGFloat(count - 1) / 2) * spacing
     }
 }
 
@@ -80,15 +75,21 @@ struct LineView: View {
                               + (line.size.height + Layout.cardOffset) / 2)
                     .transition(.opacity)
                 }
-                ForEach(line.memos) { note in
-                    let x = line.center(of: note.id)
-                    let y = Layout.ropeY(x: x, width: width)
-                    MemoView(memo: note, line: line)
-                        .position(x: x, y: y - Layout.pinAbove + (line.size.height + Layout.cardOffset) / 2)
-                        .animation(reduce || line.reorderID == note.id ? nil : .easeOut(duration: 0.17), value: x)
-                        .zIndex(line.pressedID == note.id || line.falling.contains(note.id) ? 2 : 1)
-                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                ZStack(alignment: .topLeading) {
+                    ForEach(line.onScreen) { note in
+                        let x = line.center(of: note.id)
+                        let y = Layout.ropeY(x: x, width: width)
+                        MemoView(memo: note, line: line)
+                            .position(x: x, y: y - Layout.pinAbove + (line.size.height + Layout.cardOffset) / 2)
+                            .animation(reduce || line.reorderID != nil || line.maxScroll > 0
+                                       ? nil : .easeOut(duration: 0.17), value: x)
+                            .zIndex(line.pressedID == note.id || line.falling.contains(note.id) ? 2
+                                    : line.hoverID == note.id ? 1 : 0)
+                            .transition(.identity)
+                    }
                 }
+                .frame(width: width, height: Layout.panelHeight, alignment: .topLeading)
+                .clipShape(Path(line.viewport))
                 LineControls(line: line, width: width)
                     .frame(width: width, height: Layout.panelHeight, alignment: .topLeading)
             }
@@ -133,26 +134,22 @@ private struct LineControls: View {
     let width: CGFloat
     var body: some View {
         let narrow = width < 540
-        let left: CGFloat = line.pages > 1 && !narrow ? 67 : 40
+        let left: CGFloat = 40
         let right = width - (narrow ? 34 : 62)
-        HStack(spacing: 0) {
-            control("books.vertical", "便签本和回顾") { line.onHistory() }
-            if line.pages > 1 && !narrow {
-                Divider().frame(height: 16)
-                control("chevron.left", "上一页") { line.go(to: line.page - 1) }
-                    .disabled(line.page == 0)
-                control("chevron.right", "下一页") { line.go(to: line.page + 1) }
-                    .disabled(line.page == line.pages - 1)
-            }
+        control("books.vertical", "便签本和回顾") { line.onHistory() }
+            .padding(3).glassEffect(.regular, in: Capsule()).trackButton()
+            .position(x: left, y: Layout.ropeY(x: left, width: width) + 24)
+        if line.maxScroll > 0 {
+            let distance = max(line.size.width, line.viewport.width * 0.7)
+            control("chevron.left", "向左浏览") { line.pan(by: -distance) }
+                .disabled(line.scrollOffset <= 0)
+                .padding(3).glassEffect(.regular, in: Capsule()).trackButton()
+                .position(x: left, y: Layout.ropeY(x: left, width: width) + 70)
+            control("chevron.right", "向右浏览") { line.pan(by: distance) }
+                .disabled(line.scrollOffset >= line.maxScroll)
+                .padding(3).glassEffect(.regular, in: Capsule()).trackButton()
+                .position(x: right, y: Layout.ropeY(x: right, width: width) + 70)
         }
-        .padding(3).glassEffect(.regular, in: Capsule()).trackButton()
-        .overlay(alignment: .bottom) {
-            if line.pages > 1 {
-                Text("\(line.page + 1) / \(line.pages)").font(.caption.monospacedDigit())
-                    .padding(.vertical, 3).padding(.horizontal, 8).glassEffect().offset(y: 28)
-            }
-        }
-        .position(x: left, y: Layout.ropeY(x: left, width: width) + 24)
         if line.isExpanded {
             Button { line.collapse() } label: {
                 Label("收拢", systemImage: "square.stack")
@@ -161,7 +158,7 @@ private struct LineControls: View {
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain).glassEffect(.regular, in: Capsule()).trackButton()
-            .position(x: left, y: Layout.ropeY(x: left, width: width) + (line.pages > 1 ? 100 : 68))
+            .position(x: left, y: Layout.ropeY(x: left, width: width) + (line.maxScroll > 0 ? 114 : 68))
         }
         HStack(spacing: 0) {
             if !narrow {
