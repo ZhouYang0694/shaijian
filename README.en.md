@@ -34,7 +34,7 @@ Look for the clip in the menu bar. There is no Dock icon. You can reassign the s
 | Edit or change color | Click the note and choose a color in the top right of the editor. You can also right-click the note to change its color. |
 | Move | Drag the paper or its silver clip sideways. Notes can overlap, and the app remembers where you leave them. |
 | Read a partly hidden note | Hover over its visible edge or clip to bring it to the front. Move away to restore the original order. |
-| Stack | Drag one note until the two clips line up. Hold still for about half a second. Release when **松手叠放** appears, or move away to cancel. |
+| Stack | Drag one note until the two clips line up. Hold still for about 0.35 seconds. Release when **松手叠放** appears, or move away to cancel. |
 | Take one out | Click the stack, then drag a note sideways or click its bottom-right arrow. Click **收拢** to fold the stack again. |
 | Split a stack | Right-click a closed stack and choose **拆开整叠**. |
 | Mark done | Click the circle at the bottom left. Click again to undo. |

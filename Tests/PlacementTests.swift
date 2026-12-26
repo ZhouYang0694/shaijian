@@ -314,7 +314,11 @@ enum PlacementTests {
         let x = line.center(of: b.id)
         line.pressed(a.id)
         line.drag(a.id, x: x, distance: 0)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        // Allow scheduling jitter on both sides of the 350 ms threshold.
+        let started = Date()
+        RunLoop.current.run(until: started.addingTimeInterval(0.29))
+        try check(!line.canStack, "A brief pause armed the stack too early")
+        RunLoop.current.run(until: started.addingTimeInterval(0.42))
         try check(line.canStack && line.memos.count == 2, "Dwell should arm the drop and wait for release")
         line.drag(a.id, x: x - 70, distance: 0)
         try check(!line.canStack && line.stackTarget == nil, "Moving away left the merge armed")

@@ -316,7 +316,7 @@ final class Line: ObservableObject {
         guard let target else { return }
         // Mouse-drag events stop while the pointer stays still. A timer in
         // common modes keeps firing even during AppKit event tracking.
-        let timer = Timer(timeInterval: 0.5, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.35, repeats: false) { [weak self] _ in
             guard let self, self.reorderID != nil, self.stackTarget == target else { return }
             self.canStack = true
         }

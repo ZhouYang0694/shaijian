@@ -169,7 +169,7 @@ import FoundationModels
             mouse(.leftMouseDown, down)
             mouse(.leftMouseDragged, to)
             precondition(line.stackTarget == other.id && !line.canStack)
-            pause(0.56)
+            pause(0.39)
             precondition(line.canStack)
             try dumpView(panel.contentView!, "ready")
             mouse(.leftMouseUp, to)
