@@ -32,7 +32,9 @@ import FoundationModels
             print("A Mac desktop session is required for this smoke test.")
             exit(2)
         }
-        let delegate = AppDelegate(defaults: defaults)
+        let credentials = MemoryCredentials()
+        let receiver = WeChatConnection(defaults: defaults, channel: FixtureChannel(), credentials: credentials)
+        let delegate = AppDelegate(defaults: defaults, weChat: receiver)
         try delegate.start(url: url, enableShortcuts: false)
         let line = delegate.line
         let store = delegate.store!
@@ -242,7 +244,8 @@ import FoundationModels
         delegate.book?.close()
         let count = Int(line.panelWidth / (line.size.width * 0.6))
         for i in 0..<count { try store.create(text:"测试便签 \(i)",color:i%5) }
-        line.sync(try store.all())
+        delegate.history.notes = try store.all()
+        line.sync(delegate.history.notes)
         line.recenter()
         delegate.toggle()
         pause(0.75)
@@ -275,7 +278,8 @@ import FoundationModels
         }
         print("PASS hit order, temporary hover and exposed clips")
         for i in 0..<Int(line.panelWidth / 40) { try store.create(text:"侧滑测试 \(i)",color:i%5) }
-        line.sync(try store.all())
+        delegate.history.notes = try store.all()
+        line.sync(delegate.history.notes)
         pause(0.66)
         precondition(line.maxScroll > 0 && line.memos.count == line.activeCount)
         precondition(line.controlRects.count == 4, "Scroll controls missing")
@@ -312,6 +316,8 @@ import FoundationModels
         key(kVK_Return,panel:new)
         precondition(!line.revealed && !panel.isVisible && line.memos.last?.text == "保持隐藏 #测试")
         print("PASS marked text, hidden save, restore display order")
+        try checkWeChat(delegate, credentials, defaults)
+        try checkRecovery()
         print("PASS native panel, editor, Return, Shift-Return, Esc, drag, restore, complete, overlap, scrolling and book.")
     }
 }

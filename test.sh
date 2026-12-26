@@ -11,6 +11,8 @@ swiftc "${opts[@]}" Sources/Storage.swift Sources/Insights.swift Tests/InsightTe
 "$dest/InsightTests"
 swiftc "${opts[@]}" Sources/{Storage,GrabArea,Line,LineView,Placement,MemoView,Stacks,Appearance}.swift Tests/PlacementTests.swift -o "$dest/PlacementTests"
 "$dest/PlacementTests"
+swiftc "${opts[@]}" Sources/WeChatClient.swift Tests/WeChatWireTests.swift -o "$dest/WeChatWireTests"
+"$dest/WeChatWireTests"
 if [[ "${2:-}" == "--ui" ]]; then
     bash Tools/compile-test.sh "$dest/InteractionTests"
     "$dest/InteractionTests"

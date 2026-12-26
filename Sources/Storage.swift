@@ -141,13 +141,40 @@ final class NoteStore {
     @discardableResult
     func create(text: String, color: Int) throws -> Note {
         try validate(text, color)
-        let id = UUID().uuidString
-        return try change(id, "created", newText: text) { now in
-            try execute("""
-                INSERT INTO notes (id, text, color, created_at, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?4)
-                """, [.text(id), .text(text), .integer(color), now])
+        return try transaction(writing: true) { try insert(text: text, color: color) }
+    }
+
+    /// Claim the caller's opaque message fingerprint and save the note in one
+    /// transaction. A replay returns nil, even if the original was edited or archived.
+    @discardableResult
+    func createFromWeChat(text: String, color: Int, receipt: String) throws -> Note? {
+        try validate(text, color)
+        guard !receipt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw StorageError("缺少微信消息标识。")
         }
+        return try transaction(writing: true) {
+            try execute("""
+                CREATE TABLE IF NOT EXISTS wechat_receipts (
+                    receipt TEXT PRIMARY KEY NOT NULL
+                ) WITHOUT ROWID
+                """)
+            try execute("""
+                INSERT INTO wechat_receipts (receipt) VALUES (?1)
+                ON CONFLICT(receipt) DO NOTHING
+                """, [.text(receipt)])
+            guard sqlite3_changes(db) == 1 else { return nil }
+            return try insert(text: text, color: color)
+        }
+    }
+
+    private func insert(text: String, color: Int) throws -> Note {
+        let id = UUID().uuidString
+        let now = Value.seconds(Date().timeIntervalSince1970)
+        try execute("""
+            INSERT INTO notes (id, text, color, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?4)
+            """, [.text(id), .text(text), .integer(color), now])
+        return try recordChange(id, "created", newText: text, now: now)
     }
 
     @discardableResult
@@ -259,25 +286,30 @@ final class NoteStore {
         try transaction(writing: true) {
             let now = Value.seconds(Date().timeIntervalSince1970)
             try apply(now)
-            let changed = sqlite3_changes(db) == 1
-            if changed, let newText {
-                try execute("DELETE FROM note_tags WHERE note_id = ?1", [.text(id)])
-                for (position, tag) in Note.extractTags(from: newText).enumerated() {
-                    try execute("INSERT INTO note_tags (note_id, position, tag) VALUES (?1, ?2, ?3)",
-                                [.text(id), .integer(position), .text(tag)])
-                }
-            }
-            guard let note = try loadNotes(id: id).first else {
-                throw StorageError("找不到这张便签，请重新打开便签列表。")
-            }
-            if changed {
-                try execute("""
-                    INSERT INTO note_events (note_id, kind, occurred_at, color, character_count)
-                    VALUES (?1, ?2, ?3, ?4, ?5)
-                    """, [.text(id), .text(kind), now, .integer(note.color), .integer(note.text.count)])
-            }
-            return note
+            return try recordChange(id, kind, newText: newText, now: now)
         }
+    }
+
+    // Called immediately after the note write, inside its transaction.
+    private func recordChange(_ id: String, _ kind: String, newText: String?, now: Value) throws -> Note {
+        let changed = sqlite3_changes(db) == 1
+        if changed, let newText {
+            try execute("DELETE FROM note_tags WHERE note_id = ?1", [.text(id)])
+            for (position, tag) in Note.extractTags(from: newText).enumerated() {
+                try execute("INSERT INTO note_tags (note_id, position, tag) VALUES (?1, ?2, ?3)",
+                            [.text(id), .integer(position), .text(tag)])
+            }
+        }
+        guard let note = try loadNotes(id: id).first else {
+            throw StorageError("找不到这张便签，请重新打开便签列表。")
+        }
+        if changed {
+            try execute("""
+                INSERT INTO note_events (note_id, kind, occurred_at, color, character_count)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                """, [.text(id), .text(kind), now, .integer(note.color), .integer(note.text.count)])
+        }
+        return note
     }
 
     private func transaction<T>(writing: Bool = false, _ work: () throws -> T) throws -> T {

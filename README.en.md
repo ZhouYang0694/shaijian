@@ -10,14 +10,18 @@ Shaijian is a macOS menu bar app built on [MemoLine](https://github.com/xbsheng/
 
 ## Run it on your Mac
 
-You need **Apple silicon, macOS 26 or later** and Xcode or Command Line Tools with the macOS 26 SDK or later. The app interface is in Simplified Chinese. From the root of this repository, run the following commands.
+Requires **Apple silicon and macOS 26 or later**. The app interface is in Simplified Chinese.
+
+[Download Shaijian for Mac](https://github.com/ZhouYang0694/shaijian/releases/latest). Unzip `Shaijian-…-arm64.zip`, move `晒笺.app` to Applications, and open it. Quit the old version before upgrading. Your existing notes stay in place.
+
+The download is ad hoc signed and has not been notarized by Apple. If macOS blocks it, you can build locally using Xcode or Command Line Tools with the macOS 26 SDK or later. Clone this repository and run the following commands from its root.
 
 ```sh
 ./build.sh
 open "build/晒笺.app"
 ```
 
-The build uses Apple frameworks and SQLite with no third-party downloads. It produces a locally ad hoc signed app that Apple has not notarized. To keep it in Applications, quit from the menu bar and move `build/晒笺.app` there.
+The build uses Apple frameworks and SQLite with no third-party downloads.
 
 ## Hang your first note
 
@@ -26,6 +30,24 @@ The build uses Apple frameworks and SQLite with no third-party downloads. It pro
 3. Pull a note down until you see **松手收好**, then release. Click the books on the left, choose **已收好** (archived) and click **挂回** to hang it again.
 
 Look for the clip in the menu bar. There is no Dock icon. You can reassign the shortcuts under **快捷键**.
+
+## Send a note from WeChat
+
+Out for a walk? Send “Try baking cinnamon rolls #weekend” to **ClawBot** in WeChat on your phone. **Each text becomes one note.** Shaijian keeps your line breaks and tags. If the line is hidden, it stays hidden.
+
+WeChat is off by default. Your WeChat account needs access to ClawBot. Pairing with Shaijian may replace a connection to another service.
+
+1. Click the clip in the Mac menu bar, choose **微信连接…** (WeChat connection) and click **连接微信** (Connect).
+2. Scan the QR code with your own WeChat account and confirm on your phone. If WeChat shows a PIN, enter it only in the connection window on your Mac. If you tried the standalone demo, pair again in Shaijian.
+3. Once connected, send a text directly to ClawBot. Reveal the line with **Control–Option–M** or open **便签本与回顾** to find your note.
+
+<img src="docs/media/wechat.png" width="350" alt="The WeChat connection window in Shaijian. Choose Connect to display your personal QR code.">
+
+**Missing a note?** Check the status under **微信连接…**. You can close that window. Keep Shaijian running and your Mac online. After sleep or a network interruption, Shaijian tries to catch up and skips repeat deliveries. There is no guaranteed retention period for missed messages. If the connection expires, choose **重新扫码** to pair again. If WeChat reports an existing connection, check your ClawBot settings on your phone.
+
+**Want to disconnect?** Click **断开连接** (Disconnect) in the same window to clear the credentials from your Mac’s Keychain and reset sync progress. Your notes and deduplication records stay on your Mac. You can also unlink the connection in ClawBot settings on your phone.
+
+Shaijian connects directly to WeChat using Swift. No OpenClaw installation, AI service or personal server is required. It saves only text you send to ClawBot and sends no automatic replies. The integration follows [Tencent’s protocol notes](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md). WeChat app or server changes may affect compatibility.
 
 ## Arrange the line
 
@@ -68,14 +90,14 @@ Notes live in `~/Library/Application Support/Clothesline/notes.sqlite3`. Quit th
 <details>
 <summary>Data layout and tests</summary>
 
-The SQLite tables `notes`, `note_tags` and `note_events` hold the current text and status, ordered tags and event metadata respectively. Writes share one transaction. Dates use Unix seconds in SQLite and ISO 8601 in JSON. Appearance, shortcuts, positions and stacks are stored separately in the `local.shaijian.Clothesline` preferences domain.
+The SQLite tables `notes`, `note_tags` and `note_events` hold the current text and status, ordered tags and event metadata respectively. The first WeChat note creates the `wechat_receipts` table. Message identifier digests prevent duplicate imports and stay out of exports. Writes share one transaction. Dates use Unix seconds in SQLite and ISO 8601 in JSON. Appearance, shortcuts, positions and stacks are stored separately in the `local.shaijian.Clothesline` preferences domain.
 
 ```sh
 ./test.sh
 ./test.sh "$PWD/build/tests" --ui
 ```
 
-The first command checks storage, insights, placement and stacking. The second also opens test windows with sample notes in a temporary database.
+The first command checks storage, insights, placement, stacking and WeChat message parsing. The second opens temporary test windows, simulates pairing, reconnection and disconnection, and uses a temporary database. No WeChat account is needed.
 
 </details>
 

@@ -4,10 +4,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ServiceManagement
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     let line: Line
     let editor: MemoEditor
     let history = HistoryModel()
+    let weChat: WeChatConnection
+    private(set) var weChatWindow: NSWindow?
     private(set) var store: NoteStore!
     private(set) var panel: LinePanel!
     private(set) var book: NSWindow?
@@ -20,7 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var lastArchive: String?
     private var initialized = false
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, weChat: WeChatConnection? = nil) {
+        self.weChat = weChat ?? WeChatConnection(defaults: defaults)
         line = Line(defaults: defaults)
         editor = MemoEditor(appearance: line.appearance)
         super.init()
@@ -74,7 +78,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         statusItem.menu = menu
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        weChat.onLetter = { [weak self] letter in
+            guard let self else { throw CancellationError() }
+            guard let note = try self.store.createFromWeChat(text: letter.text, color: self.history.notes.count % 5,
+                                                            receipt: letter.receipt) else { return false }
+            self.apply(note, forward: true)
+            self.flashSaved()
+            return true
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resumeAfterWake),
+                                                         name: NSWorkspace.didWakeNotification, object: nil)
         initialized = true
+        weChat.resume()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -208,6 +223,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         screenChanged()
     }
 
+    @objc private func resumeAfterWake() { weChat.didWake() }
+
+    func openWeChat() {
+        if weChatWindow == nil {
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: WeChatView.size),
+                                  styleMask: [.titled, .closable, .miniaturizable],
+                                  backing: .buffered, defer: false)
+            window.title = "晒笺 · 微信连接"
+            window.contentView = NSHostingView(rootView: WeChatView(connection: weChat))
+            window.isReleasedWhenClosed = false
+            window.isRestorable = false
+            window.delegate = self
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            window.center()
+            weChatWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        weChatWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === weChatWindow {
+            weChat.cancelPairing()
+        }
+    }
+
     @objc func openSettings() {
         if settings == nil {
             let view = AppearanceView(appearance: line.appearance, line: line) { [weak self] size in
@@ -254,12 +295,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        if let window = notification.object as? NSWindow, window === book || window === settings {
+        if let window = notification.object as? NSWindow, window === book || window === settings || window === weChatWindow {
             window.level = .init(rawValue: NSWindow.Level.floating.rawValue + 1)
         }
     }
     func windowDidResignKey(_ notification: Notification) {
-        if let window = notification.object as? NSWindow, window === book || window === settings { window.level = .normal }
+        if let window = notification.object as? NSWindow, window === book || window === settings || window === weChatWindow { window.level = .normal }
     }
 
     private func chooseExport() {
@@ -373,7 +414,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let symbol = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "已保存")
         symbol?.isTemplate = true
         statusItem.button?.image = symbol
-        acknowledgment = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in self?.resetIcon() }
+        acknowledgment = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resetIcon() }
+        }
     }
 
     private func setUpMenu() {
@@ -444,6 +487,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         tidy.isEnabled = !line.memos.isEmpty
         menu.addItem(tidy)
+        let chatSymbol = weChat.phase == .failed ? "exclamationmark.bubble" : "bubble.left.and.bubble.right"
+        let chat = ClosureMenuItem("微信连接…", symbol: chatSymbol) { [weak self] in self?.openWeChat() }
+        chat.state = weChat.phase == .online ? .on : .off
+        menu.addItem(chat)
         menu.addItem(ClosureMenuItem("外观设置…", symbol: "textformat.size", key: ",") { [weak self] in
             self?.openSettings()
         })

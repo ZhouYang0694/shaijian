@@ -86,7 +86,64 @@ struct StorageTests {
         let future = temporary.appendingPathComponent("newer.sqlite3")
         try runSQL("PRAGMA user_version = 999", at: future)
         try shouldFail { _ = try NoteStore(url: future) }
-        print("StorageTests passed — notes, tags, state changes, rollback, persistence, JSON, Markdown")
+        try verifyWeChat(in: temporary)
+        print("StorageTests passed — notes, tags, state changes, rollback, persistence, JSON, Markdown, WeChat replay")
+    }
+
+    private static func scalar(_ sql: String, at url: URL) throws -> Int32 {
+        var connection, statement: OpaquePointer?
+        defer {
+            sqlite3_finalize(statement)
+            sqlite3_close_v2(connection)
+        }
+        try check(sqlite3_open_v2(url.path, &connection, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+        try check(sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK)
+        try check(sqlite3_step(statement) == SQLITE_ROW)
+        return sqlite3_column_int(statement, 0)
+    }
+
+    private static func verifyWeChat(in directory: URL) throws {
+        let database = directory.appendingPathComponent("wechat.sqlite3")
+        let text = "  记得带书 🌿\n#读书 #周末 #读书  "
+        let receipt = "example-fingerprint-1"
+        do {
+            let store = try NoteStore(url: database)
+            try store.create(text: "原有便签", color: 0)
+            try shouldFail { try store.createFromWeChat(text: "\n", color: 1, receipt: receipt) }
+            try shouldFail { try store.createFromWeChat(text: text, color: 1, receipt: "") }
+            try check(scalar("SELECT count(*) FROM sqlite_master WHERE name = 'wechat_receipts'", at: database) == 0)
+            guard let first = try store.createFromWeChat(text: text, color: 1, receipt: receipt) else {
+                throw Failure(reason: "First message should be saved")
+            }
+            try check(first.text == text && first.color == 1 && first.tags == ["读书", "周末"])
+            try check(store.createFromWeChat(text: text, color: 2, receipt: receipt) == nil)
+            try store.archive(id: first.id)
+        }
+
+        let reopened = try NoteStore(url: database)
+        try check(reopened.createFromWeChat(text: text, color: 3, receipt: receipt) == nil)
+        let prior = try reopened.all()
+        try check(prior.count == 2 && prior.first?.archivedAt != nil)
+
+        // A failure after the receipt, note and tags must leave the message retryable.
+        let second = "example-fingerprint-2"
+        try runSQL("""
+            CREATE TRIGGER block_event BEFORE INSERT ON note_events
+            BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;
+            """, at: database)
+        try shouldFail { try reopened.createFromWeChat(text: text, color: 4, receipt: second) }
+        try runSQL("DROP TRIGGER block_event", at: database)
+        try check(reopened.all() == prior)
+        try check(scalar("SELECT count(*) FROM wechat_receipts", at: database) == 1)
+        try check(scalar("SELECT count(*) FROM note_tags", at: database) == 2)
+        try check(reopened.createFromWeChat(text: text, color: 4, receipt: second)?.text == text)
+        try check(reopened.all().count == 3)
+        try check(scalar("SELECT count(*) FROM wechat_receipts", at: database) == 2)
+        try check(scalar("SELECT count(*) FROM note_events WHERE kind = 'created'", at: database) == 3)
+        try check(scalar("PRAGMA user_version", at: database) == 1)
+        let export = directory.appendingPathComponent("wechat.json")
+        try reopened.exportJSON(to: export)
+        try check(!String(contentsOf: export, encoding: .utf8).contains("example-fingerprint"))
     }
 
     private struct Export: Decodable {
