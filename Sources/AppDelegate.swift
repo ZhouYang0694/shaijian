@@ -475,17 +475,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func resetIcon() {
         let icon = NSImage(size: NSSize(width: 21, height: 18), flipped: true) { _ in
             NSColor.black.setStroke()
-            let rope = NSBezierPath()
-            rope.move(to: .init(x: 1, y: 3))
-            rope.curve(to: .init(x: 20,y: 3), controlPoint1: .init(x: 7, y: 6), controlPoint2: .init(x: 14, y: 6))
-            rope.lineWidth = 1.5
-            rope.lineCapStyle = .round
-            rope.stroke()
-            let card = NSBezierPath(roundedRect: NSRect(x: 4.5,y: 6.5,width: 12,height: 9.5), xRadius: 2, yRadius: 2)
-            card.lineWidth = 1.5
-            card.stroke()
+            let outline = NSBezierPath()
+            outline.move(to: .init(x: 1.5, y: 4.5))
+            outline.line(to: .init(x: 19.5, y: 4.5))
+            outline.move(to: .init(x: 4.5, y: 4.5))
+            outline.line(to: .init(x: 4.5, y: 15.5))
+            outline.line(to: .init(x: 16.5, y: 15.5))
+            outline.line(to: .init(x: 16.5, y: 4.5))
+            outline.lineJoinStyle = .round
+            outline.lineWidth = 1.5
+            outline.stroke()
             NSColor.black.setFill()
-            NSBezierPath(roundedRect: NSRect(x: 9,y: 1,width: 3,height: 8), xRadius: 1, yRadius: 1).fill()
+            NSBezierPath(roundedRect: NSRect(x: 7.5, y: 2.5, width: 6, height: 4),
+                         xRadius: 0.7, yRadius: 0.7).fill()
             return true
         }
         icon.isTemplate = true
