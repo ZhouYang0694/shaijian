@@ -34,7 +34,11 @@ import FoundationModels
         }
         let credentials = MemoryCredentials()
         let receiver = WeChatConnection(defaults: defaults, channel: FixtureChannel(), credentials: credentials)
-        let delegate = AppDelegate(defaults: defaults, weChat: receiver)
+        // Simulate a window stranded on another Space without moving the user's desktop.
+        weak var stranded: LinePanel?
+        let delegate = AppDelegate(defaults: defaults, weChat: receiver) { candidate in
+            candidate !== stranded && candidate.isOnActiveSpace
+        }
         try delegate.start(url: url, enableShortcuts: false)
         let line = delegate.line
         let store = delegate.store!
@@ -64,12 +68,60 @@ import FoundationModels
         appearance.select(family: originalFamily)
         appearance.setPointSize(13)
         delegate.settings?.close()
-        let panel = delegate.panel!
+        var panel: LinePanel { delegate.panel }
+        func notifySpaceChange() {
+            NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification,
+                                                       object: NSWorkspace.shared)
+        }
+        func moveAwayAndRecover(_ event: () -> Void) {
+            let old = panel, host = old.contentView
+            let centers = line.centers, offset = line.scrollOffset, memos = line.memos
+            stranded = old
+            event()
+            pause(0.45)
+            precondition(panel !== old && panel.isVisible && panel.isOnActiveSpace)
+            precondition(panel.contentView === host && panel.onScroll != nil && line.revealed)
+            precondition(!old.isVisible && old.ignoresMouseEvents && old.onScroll == nil)
+            precondition(line.centers == centers && line.scrollOffset == offset && line.memos == memos)
+        }
         delegate.toggle()
         pause(0.63)
         print("Empty", panel.frame.size, "controls", line.controlRects)
         precondition(line.revealed && panel.isVisible && line.memos.isEmpty)
         try dumpView(panel.contentView!, "blank")
+        let visible = panel
+        notifySpaceChange()
+        pause(0.33)
+        precondition(panel === visible, "Healthy panels should stay in place")
+        moveAwayAndRecover {
+            let menu = NSMenu()
+            delegate.menuNeedsUpdate(menu)
+            guard let i = menu.items.firstIndex(where: { $0.title.hasPrefix("展开晾衣绳") }) else {
+                preconditionFailure("An off-Space window should offer Reveal")
+            }
+            menu.performActionForItem(at: i)
+        }
+        panel.orderOut(nil)
+        delegate.toggle()
+        pause(0.36)
+        precondition(panel.isVisible && line.revealed)
+        moveAwayAndRecover {
+            NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification,
+                                                       object: NSWorkspace.shared)
+        }
+        stranded = panel
+        notifySpaceChange()
+        delegate.setRevealed(false)
+        notifySpaceChange()
+        pause(0.8)
+        precondition(!line.revealed && !panel.isVisible && stranded === panel)
+        moveAwayAndRecover { delegate.toggle() }
+        delegate.setRevealed(false)
+        pause(0.08)
+        delegate.setRevealed(true)
+        pause(0.55)
+        precondition(panel.isVisible && line.revealed)
+        print("PASS stale Space, menu, wake, hidden state and rapid reopen")
         delegate.openEditor()
         pause(0.35)
         let field = delegate.editor.state!.field!
@@ -185,6 +237,10 @@ import FoundationModels
             mouse(.leftMouseUp, cover)
             pause(0.64)
             precondition(line.isExpanded && line.memos.contains(other))
+            moveAwayAndRecover {
+                for _ in 0..<4 { notifySpaceChange() }
+            }
+            precondition(line.isExpanded && line.memos.contains(other))
             try dumpView(panel.contentView!, "spread")
             let card = line.hitRects[other.id]!
             let take = CGPoint(x: card.maxX - 19, y: panel.frame.height - card.maxY + 15)
@@ -294,6 +350,7 @@ import FoundationModels
         line.pan(by: line.maxScroll)
         pause(0.20)
         precondition(line.clipRects[line.memos.last!.id] != nil && line.clipRects[line.memos.first!.id] == nil)
+        moveAwayAndRecover { notifySpaceChange() }
         let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                             wheel1: 0, wheel2: 85, wheel3: 0)!
         panel.sendEvent(NSEvent(cgEvent: wheel)!)

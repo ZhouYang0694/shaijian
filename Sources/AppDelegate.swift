@@ -17,13 +17,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private(set) var settings: NSWindow?
     private(set) var statusItem: NSStatusItem!
     private var mouseTimer: Timer?
+    private var visibilityTask: Task<Void, Never>?
+    private let isOnCurrentSpace: @MainActor (LinePanel) -> Bool
     private var acknowledgment: Timer?
     private(set) var toggleKey: HotKey?
     private(set) var newKey: HotKey?
     private var lastArchive: String?
     private var initialized = false
 
-    init(defaults: UserDefaults = .standard, weChat: WeChatConnection? = nil) {
+    init(defaults: UserDefaults = .standard, weChat: WeChatConnection? = nil,
+         isOnCurrentSpace: @escaping @MainActor (LinePanel) -> Bool = { $0.isOnActiveSpace }) {
+        self.isOnCurrentSpace = isOnCurrentSpace
         self.weChat = weChat ?? WeChatConnection(defaults: defaults)
         line = Line(defaults: defaults)
         editor = MemoEditor(appearance: line.appearance)
@@ -88,6 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resumeAfterWake),
                                                          name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(scheduleSpaceCheck),
+                                                         name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         initialized = true
         weChat.resume()
     }
@@ -154,34 +160,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         change { try store.setCompleted(id: note.id, completed: note.completedAt == nil) }
     }
 
-    @objc private func screenChanged() {
-        guard panel != nil else { return }
-        panel.placeOnScreen(panel.screen ?? LinePanel.screenUnderPointer())
-        line.resize(width: panel.frame.width)
+    private func placeLine(on screen: NSScreen?, sizeChanged: Bool = false) {
+        panel.placeOnScreen(screen)
+        // Resizing the model also collapses an open stack. A Space switch on
+        // the same display should only reposition the window.
+        if sizeChanged || line.panelWidth != panel.frame.width {
+            line.resize(width: panel.frame.width)
+        }
     }
 
-    func toggle() { setRevealed(!line.revealed) }
+    @objc private func screenChanged() {
+        guard panel != nil else { return }
+        placeLine(on: panel.screen ?? LinePanel.screenUnderPointer())
+        scheduleSpaceCheck()
+    }
+
+    // The user's intent and the window's actual Space membership can diverge.
+    private var shownHere: Bool {
+        line.revealed && panel.isVisible && !NSApp.isHidden && isOnCurrentSpace(panel)
+    }
+
+    private func presentLine(on screen: NSScreen?) {
+        if !isOnCurrentSpace(panel) {
+            // A reused panel can remain attached to its former Space even
+            // after orderFrontRegardless. Keep the hosting view and model.
+            line.resetDrag()
+            line.hoverID = nil
+            panel = panel.replacement()
+        }
+        placeLine(on: screen)
+        panel.orderFrontRegardless()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+    }
+
+    @objc private func scheduleSpaceCheck() {
+        guard line.revealed else { return }
+        visibilityTask?.cancel()
+        visibilityTask = Task { [weak self] in
+            // AppKit can deliver the notification before a full-screen transition
+            // settles. Coalesce rapid swipes and allow a bounded second check.
+            for delay in [220, 480] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let self, self.line.revealed, !NSApp.isHidden else { return }
+                guard let screen = self.panel.screen ?? LinePanel.screenUnderPointer() else { continue }
+                if self.shownHere {
+                    self.placeLine(on: screen)
+                } else {
+                    self.presentLine(on: screen)
+                }
+            }
+        }
+    }
+
+    func toggle() { setRevealed(!shownHere) }
     func setRevealed(_ on: Bool) {
-        guard on != line.revealed else { return }
         if on {
-            panel.placeOnScreen()
-            line.resize(width: panel.frame.width)
-            panel.orderFrontRegardless()
-            panel.contentView?.layoutSubtreeIfNeeded()
-            panel.displayIfNeeded()
+            guard !shownHere else { return }
+            visibilityTask?.cancel()
+            if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+            presentLine(on: LinePanel.screenUnderPointer())
             line.revealed = true
-            let timer = Timer(timeInterval: 1.0 / 40, target: self,
-                              selector: #selector(trackCursor), userInfo: nil, repeats: true)
-            RunLoop.main.add(timer, forMode: .common)
-            mouseTimer = timer
+            if mouseTimer == nil {
+                let timer = Timer(timeInterval: 1.0 / 40, target: self,
+                                  selector: #selector(trackCursor), userInfo: nil, repeats: true)
+                RunLoop.main.add(timer, forMode: .common)
+                mouseTimer = timer
+            }
+            scheduleSpaceCheck()
         } else {
+            guard line.revealed else { return }
+            visibilityTask?.cancel()
             line.revealed = false
             line.resetDrag()
             panel.ignoresMouseEvents = true
             mouseTimer?.invalidate()
             mouseTimer = nil
             line.hoverID = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
+            visibilityTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
                 guard let self, !self.line.revealed else { return }
                 self.panel.orderOut(nil)
             }
@@ -220,10 +277,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard line.size != size else { return }
         Layout.size = size
         line.size = size
-        screenChanged()
+        placeLine(on: panel.screen ?? LinePanel.screenUnderPointer(), sizeChanged: true)
     }
 
-    @objc private func resumeAfterWake() { weChat.didWake() }
+    @objc private func resumeAfterWake() {
+        scheduleSpaceCheck()
+        weChat.didWake()
+    }
 
     func openWeChat() {
         if weChatWindow == nil {
@@ -450,8 +510,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(header)
         menu.addItem(.separator())
         let create = ClosureMenuItem("新建便签", symbol: "square.and.pencil") { [weak self] in self?.openEditor() }
-        let toggle = ClosureMenuItem(line.revealed ? "收起晾衣绳" : "展开晾衣绳",
-                                     symbol: line.revealed ? "chevron.up" : "chevron.down") { [weak self] in self?.toggle() }
+        let show = !shownHere
+        let toggle = ClosureMenuItem(show ? "展开晾衣绳" : "收起晾衣绳",
+                                     symbol: show ? "chevron.down" : "chevron.up") { [weak self] in
+            self?.setRevealed(show)
+        }
         for (item, new, key) in [(create, true, newKey), (toggle, false, toggleKey)] {
             if let combo = Shortcut.read(new: new) {
                 if key == nil { item.title += "（快捷键已占用）" }

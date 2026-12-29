@@ -10,6 +10,7 @@ final class LinePanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        animationBehavior = .none // LineView animates the rope, including during rapid toggles.
         level = .floating
         // Explicitly invoked. No screen-edge monitor or private Space APIs.
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
@@ -21,6 +22,19 @@ final class LinePanel: NSPanel {
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true
         isExcludedFromWindowsMenu = true
+    }
+
+    /// Transfer the live view without leaving a second invisible hit target behind.
+    func replacement() -> LinePanel {
+        let host = contentView!
+        ignoresMouseEvents = true
+        orderOut(nil)
+        contentView = nil
+        let next = LinePanel(content: host)
+        next.onScroll = onScroll
+        onScroll = nil
+        close()
+        return next
     }
 
     /// Two-finger swipes and the scroll wheel, for moving along a long line.
