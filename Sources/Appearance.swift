@@ -1,17 +1,32 @@
 import AppKit
 import SwiftUI
 
+enum LineScope: String, CaseIterable {
+    case desktop, all
+
+    var label: String { self == .desktop ? "仅主桌面" : "所有桌面" }
+    var hint: String {
+        switch self {
+        case .desktop: return "晾衣绳留在普通桌面，全屏时仍可用快捷键记便签。"
+        case .all: return "晾衣绳跟随当前桌面，也会显示在全屏应用上方。"
+        }
+    }
+}
+
 /// Store the family name rather than a localized menu title or the font file.
 final class NoteAppearance: ObservableObject {
     static let wenkai = "LXGW WenKai"
     static let sizes = 11...22
     static let defaultSize = 13
     private let defaults: UserDefaults
+    @Published private(set) var scope: LineScope
     @Published private(set) var family: String
     @Published private(set) var pointSize: Int
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        // Preserve the original all-Spaces behavior until this Mac chooses otherwise.
+        scope = defaults.string(forKey: "lineDisplayScope").flatMap(LineScope.init(rawValue:)) ?? .all
         let saved = defaults.string(forKey: "noteFontFamily") ?? Self.wenkai
         family = Self.available(saved) ? saved : ""
         pointSize = Self.clamped(defaults.object(forKey: "notePointSize") as? Int ?? Self.defaultSize)
@@ -23,6 +38,12 @@ final class NoteAppearance: ObservableObject {
 
     private static func available(_ family: String) -> Bool {
         !family.isEmpty && NSFontManager.shared.availableFontFamilies.contains(family)
+    }
+
+    func setScope(_ selection: LineScope) {
+        guard scope != selection else { return }
+        defaults.set(selection.rawValue, forKey: "lineDisplayScope")
+        scope = selection
     }
 
     func select(family choice: String) {
@@ -54,8 +75,9 @@ struct AppearanceView: View {
     @ObservedObject var appearance: NoteAppearance
     @ObservedObject var line: Line
     let changeSize: (Layout.Size) -> Void
+    let changeScope: (LineScope) -> Void
 
-    static let windowSize = CGSize(width: 438, height: 432)
+    static let windowSize = CGSize(width: 438, height: 512)
     private static let sample = Note(id: "appearance-preview", text: "周末去看海，\n带上相机。", color: 0,
                                      createdAt: .now, updatedAt: .now, archivedAt: nil,
                                      completedAt: nil, tags: ["灵感"])
@@ -108,6 +130,20 @@ struct AppearanceView: View {
                     Picker("便签大小", selection: Binding(get: { line.size }, set: changeSize)) {
                         ForEach(Layout.Size.allCases, id: \.self) { size in Text(size.label).tag(size) }
                     }.labelsHidden().frame(width: 220, alignment: .trailing)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("显示范围")
+                        Spacer()
+                        Picker("显示范围", selection: Binding(get: { appearance.scope }, set: changeScope)) {
+                            ForEach(LineScope.allCases, id: \.self) { scope in
+                                Text(scope.label).tag(scope)
+                            }
+                        }
+                        .labelsHidden().pickerStyle(.segmented).frame(width: 220)
+                    }
+                    Text(appearance.scope.hint).font(.callout).foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 13)

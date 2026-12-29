@@ -1,10 +1,12 @@
 import AppKit
 
-/// A transparent strip along the top of the screen that floats over every
-/// app and every Space, never takes focus, and lets
-/// clicks pass through everywhere except over the cards.
+/// A transparent, non-activating strip. In desktop mode the window belongs
+/// to one ordinary Space and participates in its native slide animation.
 final class LinePanel: NSPanel {
-    init(content: NSView) {
+    let scope: LineScope
+
+    init(content: NSView, scope: LineScope) {
+        self.scope = scope
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isOpaque = false
@@ -12,8 +14,12 @@ final class LinePanel: NSPanel {
         hasShadow = false
         animationBehavior = .none // LineView animates the rope, including during rapid toggles.
         level = .floating
-        // Explicitly invoked. No screen-edge monitor or private Space APIs.
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        switch scope {
+        case .desktop:
+            collectionBehavior = [.managed, .ignoresCycle, .fullScreenNone]
+        case .all:
+            collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        }
         hidesOnDeactivate = false
         isMovable = false
         becomesKeyOnlyIfNeeded = true
@@ -25,12 +31,12 @@ final class LinePanel: NSPanel {
     }
 
     /// Transfer the live view without leaving a second invisible hit target behind.
-    func replacement() -> LinePanel {
+    func replacement(for scope: LineScope) -> LinePanel {
         let host = contentView!
         ignoresMouseEvents = true
         orderOut(nil)
         contentView = nil
-        let next = LinePanel(content: host)
+        let next = LinePanel(content: host, scope: scope)
         next.onScroll = onScroll
         onScroll = nil
         close()

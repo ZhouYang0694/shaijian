@@ -68,7 +68,14 @@ As the line fills up, notes move closer together and may overlap. **Only notes y
 
 Choose **外观设置** from the menu bar to preview fonts installed on your Mac. Adjust type and paper size independently. Notes start at 144 × 100 points with 13-point text in LXGW WenKai if available, or the system font.
 
-<img src="docs/media/appearance.png" width="438" alt="Live preview with LXGW WenKai at 13 points on a compact note">
+Use **外观设置 → 显示范围** to choose where the line appears. Your choice is saved on this Mac.
+
+- **仅主桌面** (Desktop only) keeps the line on one regular desktop. The line slides away with that desktop when you enter a full-screen app and retains its previous state when you return. If you use multiple desktops, first reveal it on the one you prefer.
+- **所有桌面** (All desktops) follows the current Space, including full-screen apps. This is the default until you make a choice.
+
+In either mode, **Control–Option–N** still works in full screen. Saving or receiving a note keeps you on your current desktop.
+
+<img src="docs/media/appearance.png" width="438" alt="Live preview of typography, note size and display scope">
 
 ## Look back
 

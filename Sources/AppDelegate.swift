@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         history.notes = try store.all()
         let host = NSHostingView(rootView: LineView(line: line))
         host.sizingOptions = []
-        panel = LinePanel(content: host)
+        panel = LinePanel(content: host, scope: line.appearance.scope)
         panel.placeOnScreen()
         line.resize(width: panel.frame.width)
         line.sync(history.notes)
@@ -175,19 +175,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         scheduleSpaceCheck()
     }
 
-    // The user's intent and the window's actual Space membership can diverge.
-    private var shownHere: Bool {
-        line.revealed && panel.isVisible && !NSApp.isHidden && isOnCurrentSpace(panel)
+    // On another Space a desktop-only panel is deliberately out of view.
+    // Keep its existing order and let macOS carry it back with the desktop.
+    private var lineIsShown: Bool {
+        guard line.revealed, panel.isVisible, !NSApp.isHidden else { return false }
+        return panel.scope == .desktop || isOnCurrentSpace(panel)
+    }
+
+    func changeScope(_ scope: LineScope) {
+        guard scope != panel.scope else { return }
+        visibilityTask?.cancel()
+        let screen = panel.screen ?? LinePanel.screenUnderPointer()
+        line.appearance.setScope(scope)
+        replacePanel(for: scope)
+        if line.revealed {
+            orderLine(on: screen)
+            scheduleSpaceCheck()
+        } else {
+            placeLine(on: screen)
+        }
+    }
+
+    // AppKit can retain a window's old Space assignment even after its flags
+    // change. Replace the window on explicit mode changes or all-Spaces recovery.
+    private func replacePanel(for scope: LineScope) {
+        line.resetDrag()
+        line.hoverID = nil
+        panel = panel.replacement(for: scope)
     }
 
     private func presentLine(on screen: NSScreen?) {
-        if !isOnCurrentSpace(panel) {
-            // A reused panel can remain attached to its former Space even
-            // after orderFrontRegardless. Keep the hosting view and model.
-            line.resetDrag()
-            line.hoverID = nil
-            panel = panel.replacement()
+        if panel.scope == .all && !isOnCurrentSpace(panel) {
+            replacePanel(for: .all)
         }
+        orderLine(on: screen)
+    }
+
+    private func orderLine(on screen: NSScreen?) {
         placeLine(on: screen)
         panel.orderFrontRegardless()
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -195,16 +219,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     @objc private func scheduleSpaceCheck() {
-        guard line.revealed else { return }
+        guard panel.scope == .all, line.revealed else { return }
         visibilityTask?.cancel()
         visibilityTask = Task { [weak self] in
             // AppKit can deliver the notification before a full-screen transition
             // settles. Coalesce rapid swipes and allow a bounded second check.
             for delay in [220, 480] {
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-                guard let self, self.line.revealed, !NSApp.isHidden else { return }
+                guard let self, self.panel.scope == .all, self.line.revealed, !NSApp.isHidden else { return }
                 guard let screen = self.panel.screen ?? LinePanel.screenUnderPointer() else { continue }
-                if self.shownHere {
+                if self.lineIsShown {
                     self.placeLine(on: screen)
                 } else {
                     self.presentLine(on: screen)
@@ -213,10 +237,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    func toggle() { setRevealed(!shownHere) }
+    func toggle() { setRevealed(!lineIsShown) }
     func setRevealed(_ on: Bool) {
         if on {
-            guard !shownHere else { return }
+            guard !lineIsShown else { return }
             visibilityTask?.cancel()
             if NSApp.isHidden { NSApp.unhideWithoutActivation() }
             presentLine(on: LinePanel.screenUnderPointer())
@@ -248,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // Keep desktop and other apps clickable through all the empty space.
     @objc private func trackCursor() {
         guard line.revealed, line.pressedID == nil else { return }
+        if panel.scope == .desktop && !panel.occlusionState.contains(.visible) { return }
         let p = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
         let point = CGPoint(x: p.x, y: panel.frame.height - p.y)
         let hit = updateHover(at: point)
@@ -311,9 +336,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc func openSettings() {
         if settings == nil {
-            let view = AppearanceView(appearance: line.appearance, line: line) { [weak self] size in
-                self?.changeSize(size)
-            }
+            let view = AppearanceView(appearance: line.appearance, line: line,
+                                      changeSize: { [weak self] in self?.changeSize($0) },
+                                      changeScope: { [weak self] in self?.changeScope($0) })
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: AppearanceView.windowSize),
                                   styleMask: [.titled, .closable, .miniaturizable],
                                   backing: .buffered, defer: false)
@@ -510,7 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(header)
         menu.addItem(.separator())
         let create = ClosureMenuItem("新建便签", symbol: "square.and.pencil") { [weak self] in self?.openEditor() }
-        let show = !shownHere
+        let show = !lineIsShown
         let toggle = ClosureMenuItem(show ? "展开晾衣绳" : "收起晾衣绳",
                                      symbol: show ? "chevron.down" : "chevron.up") { [weak self] in
             self?.setRevealed(show)

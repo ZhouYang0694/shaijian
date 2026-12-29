@@ -54,7 +54,15 @@ import FoundationModels
         delegate.openSettings()
         pause(0.65)
         precondition(delegate.settings?.isVisible == true)
+        precondition(appearance.scope == .all && delegate.panel.scope == .all)
+        delegate.changeScope(.desktop)
+        pause(0.24)
+        precondition(!line.revealed && !delegate.panel.isVisible)
+        precondition(NoteAppearance(defaults: defaults).scope == .desktop)
         try dumpView(delegate.settings!.contentView!, "settings")
+        delegate.changeScope(.all)
+        precondition(NoteAppearance(defaults: defaults).scope == .all)
+        precondition(!line.revealed && !delegate.panel.isVisible)
         appearance.select(family: "")
         appearance.setPointSize(18)
         delegate.changeSize(.large)
@@ -122,6 +130,30 @@ import FoundationModels
         pause(0.55)
         precondition(panel.isVisible && line.revealed)
         print("PASS stale Space, menu, wake, hidden state and rapid reopen")
+
+        let host = panel.contentView
+        stranded = panel
+        notifySpaceChange()
+        delegate.changeScope(.desktop)
+        let anchored = panel
+        let flags = anchored.collectionBehavior
+        precondition(flags.contains(.managed) && flags.contains(.fullScreenNone))
+        precondition(flags.intersection([.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .moveToActiveSpace]).isEmpty)
+        stranded = anchored
+        notifySpaceChange()
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification,
+                                                   object: NSWorkspace.shared)
+        pause(0.82)
+        precondition(line.revealed && panel === anchored && panel.isVisible && panel.contentView === host)
+        delegate.toggle()
+        delegate.changeScope(.all)
+        pause(0.4)
+        precondition(!panel.isVisible && !line.revealed && panel.contentView === host)
+        precondition(panel.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary]))
+        delegate.toggle()
+        pause(0.56)
+        precondition(panel.isVisible && line.revealed)
+        print("PASS desktop-only scope, stable window during Space changes, persisted scope and hidden switch")
         delegate.openEditor()
         pause(0.35)
         let field = delegate.editor.state!.field!
@@ -241,6 +273,11 @@ import FoundationModels
                 for _ in 0..<4 { notifySpaceChange() }
             }
             precondition(line.isExpanded && line.memos.contains(other))
+            let stackPositions = line.centers
+            delegate.changeScope(.desktop)
+            delegate.changeScope(.all)
+            pause(0.22)
+            precondition(line.isExpanded && line.centers == stackPositions && panel.contentView === root)
             try dumpView(panel.contentView!, "spread")
             let card = line.hitRects[other.id]!
             let take = CGPoint(x: card.maxX - 19, y: panel.frame.height - card.maxY + 15)
